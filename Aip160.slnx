@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/docs/" />
+  <Folder Name="/src/">
+    <Project Path="src/Aip160.Cli/Aip160.Cli.csproj" />
+    <Project Path="src/Aip160.Core/Aip160.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Aip160.Core.Tests/Aip160.Core.Tests.csproj" />
+  </Folder>
+</Solution>
