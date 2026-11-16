@@ -1,5 +1,7 @@
 <Solution>
-  <Folder Name="/docs/" />
+  <Folder Name="/docs/">
+    <File Path="docs/ebnf-grammar.txt" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Aip160.Cli/Aip160.Cli.csproj" />
     <Project Path="src/Aip160.Core/Aip160.Core.csproj" />
