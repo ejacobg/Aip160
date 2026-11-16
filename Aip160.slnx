@@ -3,6 +3,7 @@
     <File Path="docs/ebnf-grammar.txt" />
   </Folder>
   <Folder Name="/Solution Items/">
+    <File Path="CLAUDE.md" />
     <File Path="README.md" />
   </Folder>
   <Folder Name="/src/">
