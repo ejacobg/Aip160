@@ -54,6 +54,13 @@ public class Parser
         return new Expression(sequence, [.. nextSequences]);
     }
 
+    /// <summary>
+    /// <code>
+    /// sequence
+    ///     : factor {WS factor}
+    ///     ;
+    /// </code>
+    /// </summary>
     public Sequence ParseSequence()
     {
         var factor = ParseFactor();
@@ -69,6 +76,13 @@ public class Parser
         return new Sequence(factor, [.. nextFactors]);
     }
 
+    /// <summary>
+    /// <code>
+    /// factor
+    ///     : term {WS OR WS term}
+    ///     ;
+    /// </code>
+    /// </summary>
     public Factor ParseFactor()
     {
         var term = ParseTerm();
@@ -84,6 +98,13 @@ public class Parser
         return new Factor(term, [.. nextTerms]);
     }
 
+    /// <summary>
+    /// <code>
+    /// term
+    ///     : [(NOT WS | MINUS)] simple
+    ///     ;
+    /// </code>
+    /// </summary>
     public Term ParseTerm()
     {
         var isNegated = false;
@@ -105,6 +126,14 @@ public class Parser
         return new Term(isNegated, simple);
     }
 
+    /// <summary>
+    /// <code>
+    /// simple
+    ///     : restriction
+    ///     | composite
+    ///     ;
+    /// </code>
+    /// </summary>
     public ISimple ParseSimple()
     {
         if (CurrTokenIs(TokenKind.LParen))
@@ -113,6 +142,13 @@ public class Parser
         return ParseRestriction();
     }
 
+    /// <summary>
+    /// <code>
+    /// composite
+    ///     : LPAREN expression RPAREN
+    ///     ;
+    /// </code>
+    /// </summary>
     public Composite ParseComposite()
     {
         ParseTokens(TokenKind.LParen);
@@ -122,6 +158,13 @@ public class Parser
         return new Composite(expression);
     }
 
+    /// <summary>
+    /// <code>
+    /// restriction
+    ///     : comparable [comparator arg]
+    ///     ;
+    /// </code>
+    /// </summary>
     public Restriction ParseRestriction()
     {
         var comparable = ParseComparable();
@@ -141,6 +184,14 @@ public class Parser
         return new Restriction(comparable, null);
     }
 
+    /// <summary>
+    /// <code>
+    /// comparable
+    ///     : member
+    ///     | function
+    ///     ;
+    /// </code>
+    /// </summary>
     public Ast.IComparable ParseComparable()
     {
         var traversal = new List<Token>();
@@ -199,16 +250,31 @@ public class Parser
         }
     }
 
+    /// <summary>
+    /// <code>
+    /// comparator
+    ///     : LESS_EQUALS      # &lt;=
+    ///     | LESS_THAN        # &lt;
+    ///     | GREATER_EQUALS   # &gt;=
+    ///     | GREATER_THAN     # &gt;
+    ///     | NOT_EQUALS       # !=
+    ///     | EQUALS           # =
+    ///     | HAS              # :
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <returns>The comparator, or <see langword="null"/> if the current token isn't one.</returns>
     public Comparator? TryParseComparator()
     {
         var comparator = _currToken.Kind switch
         {
-            TokenKind.LessThan => new Comparator(ComparatorKind.LessThan),
             TokenKind.LessEquals => new Comparator(ComparatorKind.LessEquals),
-            TokenKind.GreaterThan => new Comparator(ComparatorKind.GreaterThan),
+            TokenKind.LessThan => new Comparator(ComparatorKind.LessThan),
             TokenKind.GreaterEquals => new Comparator(ComparatorKind.GreaterEquals),
-            TokenKind.Equals => new Comparator(ComparatorKind.Equals),
+            TokenKind.GreaterThan => new Comparator(ComparatorKind.GreaterThan),
             TokenKind.NotEquals => new Comparator(ComparatorKind.NotEquals),
+            TokenKind.Equals => new Comparator(ComparatorKind.Equals),
+            TokenKind.Has => new Comparator(ComparatorKind.Has),
             _ => null
         };
 
@@ -218,6 +284,14 @@ public class Parser
         return comparator;
     }
 
+    /// <summary>
+    /// <code>
+    /// arg
+    ///     : comparable
+    ///     | composite
+    ///     ;
+    /// </code>
+    /// </summary>
     public IArg ParseArg()
     {
         if (CurrTokenIs(TokenKind.LParen))
@@ -226,6 +300,13 @@ public class Parser
         return ParseComparable();
     }
 
+    /// <summary>
+    /// <code>
+    /// member
+    ///     : value {DOT field}
+    ///     ;
+    /// </code>
+    /// </summary>
     public Member ParseMember()
     {
         var value = ParseValue();
@@ -241,24 +322,44 @@ public class Parser
         return new Member(value, [.. fields]);
     }
 
-    public Member ParseMember(IEnumerable<Token> tokens)
+    /// <summary>
+    /// <code>
+    /// member
+    ///     : value {DOT field}
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
+    public static Member ParseMember(IReadOnlyList<Token> tokens)
     {
-        var value = ParseValue();
+        var value = ParseValue(tokens[0]);
 
         var fields = new List<IField>();
-        foreach (var token in tokens)
+        for (var i = 1; i < tokens.Count; i += 2)
         {
-            if (token.Kind != TokenKind.Dot)
+            if (tokens[i].Kind != TokenKind.Dot)
             {
-                throw new Exception($"Expected Dot, got {token.Kind}");
+                throw new Exception($"Expected Dot, got {tokens[i].Kind}");
             }
-            var field = ParseField();
+            if (i + 1 >= tokens.Count)
+            {
+                throw new Exception("Expected field after Dot, but no more tokens");
+            }
+            var field = ParseField(tokens[i + 1]);
             fields.Add(field);
         }
 
         return new Member(value, [.. fields]);
     }
 
+    /// <summary>
+    /// <code>
+    /// function
+    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="nameList">The already-parsed <c>name {DOT name}</c> part.</param>
     public Function ParseFunction(NameList nameList)
     {
         ParseTokens(TokenKind.LParen);
@@ -268,6 +369,14 @@ public class Parser
         return new Function(nameList, argList);
     }
 
+    /// <summary>
+    /// <code>
+    /// value
+    ///     : TEXT
+    ///     | STRING
+    ///     ;
+    /// </code>
+    /// </summary>
     public IValue ParseValue()
     {
         return _currToken.Kind switch
@@ -278,6 +387,33 @@ public class Parser
         };
     }
 
+    /// <summary>
+    /// <code>
+    /// value
+    ///     : TEXT
+    ///     | STRING
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public static IValue ParseValue(Token token)
+    {
+        return token.Kind switch
+        {
+            TokenKind.Text => new Text(token.Value),
+            TokenKind.String => new Ast.String(token.Value),
+            _ => throw new Exception($"Expected Text or String, got {token.Kind}")
+        };
+    }
+
+    /// <summary>
+    /// <code>
+    /// field
+    ///     : value
+    ///     | keyword
+    ///     ;
+    /// </code>
+    /// </summary>
     public IField ParseField()
     {
         var keyword = TryParseKeyword();
@@ -289,24 +425,64 @@ public class Parser
         return ParseValue();
     }
 
-    public NameList ParseNameList(IEnumerable<Token> tokens)
+    /// <summary>
+    /// <code>
+    /// field
+    ///     : value
+    ///     | keyword
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public static IField ParseField(Token token)
     {
-        var name = ParseName();
+        var keyword = TryParseKeyword(token);
+        if (keyword != null)
+        {
+            return keyword;
+        }
+
+        return ParseValue(token);
+    }
+
+    /// <summary>
+    /// The <c>name {DOT name}</c> part of:
+    /// <code>
+    /// function
+    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
+    public static NameList ParseNameList(IReadOnlyList<Token> tokens)
+    {
+        var name = ParseName(tokens[0]);
 
         var names = new List<IName>();
-        foreach (var token in tokens)
+        for (var i = 1; i < tokens.Count; i += 2)
         {
-            if (token.Kind != TokenKind.Dot)
+            if (tokens[i].Kind != TokenKind.Dot)
             {
-                throw new Exception($"Expected Dot, got {token.Kind}");
+                throw new Exception($"Expected Dot, got {tokens[i].Kind}");
             }
-            var nextName = ParseName();
+            if (i + 1 >= tokens.Count)
+            {
+                throw new Exception("Expected name after Dot, but no more tokens");
+            }
+            var nextName = ParseName(tokens[i + 1]);
             names.Add(nextName);
         }
 
         return new NameList(name, [.. names]);
     }
 
+    /// <summary>
+    /// <code>
+    /// argList
+    ///     : arg { COMMA arg}
+    ///     ;
+    /// </code>
+    /// </summary>
     public ArgList ParseArgList()
     {
         var arg = ParseArg();
@@ -322,6 +498,14 @@ public class Parser
         return new ArgList(arg, [.. nextArgs]);
     }
 
+    /// <summary>
+    /// <code>
+    /// name
+    ///     : TEXT
+    ///     | keyword
+    ///     ;
+    /// </code>
+    /// </summary>
     public IName ParseName()
     {
         var keyword = TryParseKeyword();
@@ -333,30 +517,106 @@ public class Parser
         return ParseText();
     }
 
+    /// <summary>
+    /// <code>
+    /// name
+    ///     : TEXT
+    ///     | keyword
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public static IName ParseName(Token token)
+    {
+        var keyword = TryParseKeyword(token);
+        if (keyword != null)
+        {
+            return keyword;
+        }
+        return ParseText(token);
+    }
+
+    /// <summary>
+    /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
+    /// </summary>
     public Text ParseText()
     {
-        if (CurrTokenIs(TokenKind.Text))
-        {
-            AdvanceTokens();
-            return new Text(_currToken.Value);
-        }
-
-        throw new Exception($"Expected Text, got {_currToken.Kind}");
+        var text = ParseText(_currToken);
+        AdvanceTokens();
+        return text;
     }
 
+    /// <summary>
+    /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public static Text ParseText(Token token)
+    {
+        if (token.Kind == TokenKind.Text)
+        {
+            return new Text(token.Value);
+        }
+        throw new Exception($"Expected Text, got {token.Kind}");
+    }
+
+    /// <summary>
+    /// The <c>STRING</c> terminal: a single- or double-quoted string.
+    /// </summary>
     public Ast.String ParseString()
     {
-        if (CurrTokenIs(TokenKind.String))
-        {
-            AdvanceTokens();
-            return new Ast.String(_currToken.Value);
-        }
-        throw new Exception($"Expected String, got {_currToken.Kind}");
+        var @string = ParseString(_currToken);
+        AdvanceTokens();
+        return @string;
     }
 
+    /// <summary>
+    /// The <c>STRING</c> terminal: a single- or double-quoted string.
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public Ast.String ParseString(Token token)
+    {
+        if (token.Kind == TokenKind.String)
+        {
+            return new Ast.String(token.Value);
+        }
+        throw new Exception($"Expected String, got {token.Kind}");
+    }
+
+    /// <summary>
+    /// <code>
+    /// keyword
+    ///     : NOT
+    ///     | AND
+    ///     | OR
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <returns>The keyword, or <see langword="null"/> if the current token isn't one.</returns>
     public Keyword? TryParseKeyword()
     {
-        KeywordKind? kind = _currToken.Kind switch
+        var keyword = TryParseKeyword(_currToken);
+
+        if (keyword == null)
+            return null;
+
+        AdvanceTokens();
+        return keyword;
+    }
+
+    /// <summary>
+    /// <code>
+    /// keyword
+    ///     : NOT
+    ///     | AND
+    ///     | OR
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    /// <returns>The keyword, or <see langword="null"/> if the token isn't one.</returns>
+    public static Keyword? TryParseKeyword(Token token)
+    {
+        KeywordKind? kind = token.Kind switch
         {
             TokenKind.Not => KeywordKind.Not,
             TokenKind.And => KeywordKind.And,
@@ -367,10 +627,12 @@ public class Parser
         if (kind == null)
             return null;
 
-        AdvanceTokens();
         return new Keyword(kind.Value);
     }
 
+    /// <summary>
+    /// Consumes tokens of the given kinds in order, throwing if any token doesn't match.
+    /// </summary>
     public void ParseTokens(params TokenKind[] kinds)
     {
         foreach (var kind in kinds)
