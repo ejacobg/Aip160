@@ -172,7 +172,7 @@ name
     ;
 
 argList
-    : arg { COMMA arg}
+    : arg { COMMA arg }
     ;
 
 arg
