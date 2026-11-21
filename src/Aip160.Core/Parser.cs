@@ -6,13 +6,13 @@ public class Parser
 {
     private readonly Lexer _lexer;
     private Token _currToken;
-    private Token _nextToken;
+    private readonly Queue<Token> _nextTokens;
 
     public Parser(Lexer lexer)
     {
         _lexer = lexer;
         _currToken = _lexer.NextToken();
-        _nextToken = _lexer.NextToken();
+        _nextTokens = new Queue<Token>();
     }
 
     /// <summary>
@@ -44,9 +44,9 @@ public class Parser
         var sequence = ParseSequence();
 
         var nextSequences = new List<Sequence>();
-        while (CurrTokenIs(TokenKind.Whitespace))
+        while (CurrTokenIs(TokenKind.Whitespace) && NextTokensAre(TokenKind.And, TokenKind.Whitespace))
         {
-            ParseTokens(TokenKind.Whitespace, TokenKind.And, TokenKind.Whitespace);
+            AdvanceTokens(3);
             var nextSequence = ParseSequence();
             nextSequences.Add(nextSequence);
         }
@@ -66,9 +66,10 @@ public class Parser
         var factor = ParseFactor();
 
         var nextFactors = new List<Factor>();
-        while (CurrTokenIs(TokenKind.Whitespace))
+        // `WS AND WS` signifies the end of a sequence; let ParseExpression consume it.
+        while (CurrTokenIs(TokenKind.Whitespace) && !NextTokensAre(TokenKind.And, TokenKind.Whitespace))
         {
-            AdvanceTokens();
+            AdvanceTokens(1); // WS
             var nextFactor = ParseFactor();
             nextFactors.Add(nextFactor);
         }
@@ -88,9 +89,9 @@ public class Parser
         var term = ParseTerm();
 
         var nextTerms = new List<Term>();
-        while (CurrTokenIs(TokenKind.Whitespace))
+        while (CurrTokenIs(TokenKind.Whitespace) && NextTokensAre(TokenKind.Or, TokenKind.Whitespace))
         {
-            ParseTokens(TokenKind.Whitespace, TokenKind.Or, TokenKind.Whitespace);
+            AdvanceTokens(3);
             var nextTerm = ParseTerm();
             nextTerms.Add(nextTerm);
         }
@@ -112,13 +113,12 @@ public class Parser
         if (CurrTokenIs(TokenKind.Not) && NextTokenIs(TokenKind.Whitespace))
         {
             isNegated = true;
-            AdvanceTokens();
-            AdvanceTokens();
+            AdvanceTokens(2);
         }
         else if (CurrTokenIs(TokenKind.Minus))
         {
             isNegated = true;
-            AdvanceTokens();
+            AdvanceTokens(1);
         }
 
         var simple = ParseSimple();
@@ -151,9 +151,9 @@ public class Parser
     /// </summary>
     public Composite ParseComposite()
     {
-        ParseTokens(TokenKind.LParen);
+        ParseToken(TokenKind.LParen);
         var expression = ParseExpression();
-        ParseTokens(TokenKind.RParen);
+        ParseToken(TokenKind.RParen);
 
         return new Composite(expression);
     }
@@ -164,24 +164,47 @@ public class Parser
     ///     : comparable [comparator arg]
     ///     ;
     /// </code>
+    /// Spec allows whitespace to exist between the comparable and the comparator, and between the comparator and the arg.
+    /// <code>
+    /// restriction
+    ///     : comparable
+    ///     | comparable comparator arg
+    ///     | comparable comparator WS arg
+    ///     | comparable WS comparator arg
+    ///     | comparable WS comparator WS arg
+    ///     ;
+    /// </code>
     /// </summary>
     public Restriction ParseRestriction()
     {
         var comparable = ParseComparable();
 
-        if (CurrTokenIs(TokenKind.Whitespace))
-            AdvanceTokens();
-
-        if (TryParseComparator() is Comparator comparator)
+        if (TokenIsComparator(_currToken))
         {
-            if (CurrTokenIs(TokenKind.Whitespace))
-                AdvanceTokens();
-            var arg = ParseArg();
+            var condition = ParseCondition();
+            return new Restriction(comparable, condition);
+        }
 
-            return new Restriction(comparable, new Condition(comparator, arg));
+        if (CurrTokenIs(TokenKind.Whitespace) && TokenIsComparator(PeekNextToken()))
+        {
+            AdvanceTokens(1);
+            var condition = ParseCondition();
+            return new Restriction(comparable, condition);
         }
 
         return new Restriction(comparable, null);
+
+        static bool TokenIsComparator(Token token) => token.Kind switch
+        {
+            TokenKind.LessThan or
+            TokenKind.LessEquals or
+            TokenKind.GreaterThan or
+            TokenKind.GreaterEquals or
+            TokenKind.Equals or
+            TokenKind.NotEquals or
+            TokenKind.Has => true,
+            _ => false,
+        };
     }
 
     /// <summary>
@@ -203,7 +226,7 @@ public class Parser
             case TokenKind.And:
             case TokenKind.Or:
                 traversal.Add(_currToken);
-                AdvanceTokens();
+                AdvanceTokens(1);
                 break;
             case TokenKind.String:
                 return ParseMember();
@@ -214,7 +237,8 @@ public class Parser
         var traversalHasString = false;
         while (CurrTokenIs(TokenKind.Dot))
         {
-            switch (_nextToken.Kind)
+            var nextToken = PeekNextToken();
+            switch (nextToken.Kind)
             {
                 case TokenKind.Text:
                 case TokenKind.Not:
@@ -225,13 +249,12 @@ public class Parser
                     traversalHasString = true;
                     break;
                 default:
-                    throw new Exception($"Expected Text, Not, And, Or, String, got {_nextToken.Kind}");
+                    throw new Exception($"Expected Text, Not, And, Or, String, got {nextToken.Kind}");
             }
 
             traversal.Add(_currToken);
-            traversal.Add(_nextToken);
-            AdvanceTokens();
-            AdvanceTokens();
+            traversal.Add(nextToken);
+            AdvanceTokens(2);
         }
 
         if (traversalHasString)
@@ -246,8 +269,34 @@ public class Parser
         }
         else
         {
-            throw new Exception($"Expected LParen, got {_currToken.Kind}");
+            return ParseMember(traversal);
         }
+    }
+
+    /// <summary>
+    /// The <c>[comparator arg]</c> part of:
+    /// <code>
+    /// restriction
+    ///     : comparable [comparator arg]
+    ///     ;
+    /// </code>
+    /// Whitespace is allowed between the comparator and the arg.
+    /// <code>
+    /// condition
+    ///     : comparator arg
+    ///     | comparator WS arg
+    ///     ;
+    /// </code>
+    /// </summary>
+    public Condition ParseCondition()
+    {
+        var comparator = TryParseComparator();
+        if (comparator == null)
+            throw new Exception($"Expected comparator, got {_currToken.Kind}");
+        if (CurrTokenIs(TokenKind.Whitespace))
+            AdvanceTokens(1);
+        var arg = ParseArg();
+        return new Condition(comparator, arg);
     }
 
     /// <summary>
@@ -279,7 +328,7 @@ public class Parser
         };
 
         if (comparator != null)
-            AdvanceTokens();
+            AdvanceTokens(1);
 
         return comparator;
     }
@@ -314,7 +363,7 @@ public class Parser
         var fields = new List<IField>();
         while (CurrTokenIs(TokenKind.Dot))
         {
-            AdvanceTokens();
+            AdvanceTokens(1);
             var field = ParseField();
             fields.Add(field);
         }
@@ -362,9 +411,17 @@ public class Parser
     /// <param name="nameList">The already-parsed <c>name {DOT name}</c> part.</param>
     public Function ParseFunction(NameList nameList)
     {
-        ParseTokens(TokenKind.LParen);
+        ParseToken(TokenKind.LParen);
+
+        if (CurrTokenIs(TokenKind.RParen))
+        {
+            AdvanceTokens(1);
+            return new Function(nameList, null);
+        }
+
         var argList = ParseArgList();
-        ParseTokens(TokenKind.RParen);
+
+        ParseToken(TokenKind.RParen);
 
         return new Function(nameList, argList);
     }
@@ -479,7 +536,7 @@ public class Parser
     /// <summary>
     /// <code>
     /// argList
-    ///     : arg { COMMA arg}
+    ///     : arg { COMMA arg }
     ///     ;
     /// </code>
     /// </summary>
@@ -490,7 +547,7 @@ public class Parser
         var nextArgs = new List<IArg>();
         while (CurrTokenIs(TokenKind.Comma))
         {
-            AdvanceTokens();
+            AdvanceTokens(1);
             var nextArg = ParseArg();
             nextArgs.Add(nextArg);
         }
@@ -542,7 +599,7 @@ public class Parser
     public Text ParseText()
     {
         var text = ParseText(_currToken);
-        AdvanceTokens();
+        AdvanceTokens(1);
         return text;
     }
 
@@ -565,7 +622,7 @@ public class Parser
     public Ast.String ParseString()
     {
         var @string = ParseString(_currToken);
-        AdvanceTokens();
+        AdvanceTokens(1);
         return @string;
     }
 
@@ -573,7 +630,7 @@ public class Parser
     /// The <c>STRING</c> terminal: a single- or double-quoted string.
     /// </summary>
     /// <param name="token">An already-read token. No tokens are consumed.</param>
-    public Ast.String ParseString(Token token)
+    public static Ast.String ParseString(Token token)
     {
         if (token.Kind == TokenKind.String)
         {
@@ -599,7 +656,7 @@ public class Parser
         if (keyword == null)
             return null;
 
-        AdvanceTokens();
+        AdvanceTokens(1);
         return keyword;
     }
 
@@ -630,18 +687,62 @@ public class Parser
         return new Keyword(kind.Value);
     }
 
-    /// <summary>
-    /// Consumes tokens of the given kinds in order, throwing if any token doesn't match.
-    /// </summary>
-    public void ParseTokens(params TokenKind[] kinds)
+    private void ParseToken(TokenKind kind)
     {
-        foreach (var kind in kinds)
+        if (CurrTokenIs(kind))
+            AdvanceTokens(1);
+        else
+            throw new Exception($"Expected {kind}, got {_currToken.Kind}");
+    }
+
+    private void AdvanceTokens(int count)
+    {
+        if (count <= 0)
         {
-            if (CurrTokenIs(kind))
-                AdvanceTokens();
-            else
-                throw new Exception($"Expected {kind}, got {_currToken.Kind}");
+            throw new ArgumentOutOfRangeException(nameof(count), "Count must be greater than zero");
         }
+
+        while (_nextTokens.Count > 0 && count > 0)
+        {
+            _currToken = _nextTokens.Dequeue();
+            count--;
+        }
+
+        while (count > 0)
+        {
+            _currToken = _lexer.NextToken();
+            count--;
+        }
+    }
+
+    private Token PeekNextToken()
+    {
+        if (_nextTokens.TryPeek(out var token))
+        {
+            return token;
+        }
+        else
+        {
+            var nextToken = _lexer.NextToken();
+            _nextTokens.Enqueue(nextToken);
+            return nextToken;
+        }
+    }
+
+    private IEnumerable<Token> PeekNextTokens(int count)
+    {
+        if (count <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), "Count must be greater than zero");
+        }
+
+        while (_nextTokens.Count < count)
+        {
+            var nextToken = _lexer.NextToken();
+            _nextTokens.Enqueue(nextToken);
+        }
+
+        return _nextTokens.Take(count);
     }
 
     private bool CurrTokenIs(TokenKind kind)
@@ -651,12 +752,11 @@ public class Parser
 
     private bool NextTokenIs(TokenKind kind)
     {
-        return _nextToken.Kind == kind;
+        return PeekNextToken().Kind == kind;
     }
 
-    private void AdvanceTokens()
+    private bool NextTokensAre(params TokenKind[] kinds)
     {
-        _currToken = _nextToken;
-        _nextToken = _lexer.NextToken();
+        return PeekNextTokens(kinds.Length).Select(t => t.Kind).SequenceEqual(kinds);
     }
 }
