@@ -262,27 +262,17 @@ public class Parser
             AdvanceTokens(2);
         }
 
+        var traversalEndsWithLParen = CurrTokenIs(TokenKind.LParen);
 
+        PushBackTokens(traversal);
 
         if (traversalHasString)
-        {
-            var member = ParseMember(traversal, out var readCount);
-            PushBackTokens(traversal.Skip(readCount));
-            return member;
-        }
+            return ParseMember();
 
-        if (CurrTokenIs(TokenKind.LParen))
-        {
-            var nameList = ParseNameList(traversal, out var readCount);
-            PushBackTokens(traversal.Skip(readCount));
-            return ParseFunction(nameList);
-        }
+        if (traversalEndsWithLParen)
+            return ParseFunction();
         else
-        {
-            var member = ParseMember(traversal, out var readCount);
-            PushBackTokens(traversal.Skip(readCount));
-            return member;
-        }
+            return ParseMember();
     }
 
     /// <summary>
@@ -422,6 +412,12 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="nameList">The already-parsed <c>name {DOT name}</c> part.</param>
+    public Function ParseFunction()
+    {
+        var nameList = ParseNameList();
+        return ParseFunction(nameList);
+    }
+
     public Function ParseFunction(NameList nameList)
     {
         ParseToken(TokenKind.LParen);
@@ -545,6 +541,21 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
+    public NameList ParseNameList()
+    {
+        var name = ParseName();
+
+        var names = new List<IName>();
+        while (CurrTokenIs(TokenKind.Dot))
+        {
+            AdvanceTokens(1);
+            var nextName = ParseName();
+            names.Add(nextName);
+        }
+
+        return new NameList(name, [.. names]);
+    }
+
     public static NameList ParseNameList(IReadOnlyList<Token> tokens, out int readCount)
     {
         var name = ParseName(tokens, out readCount);
@@ -562,7 +573,10 @@ public class Parser
             }
             var nextName = ParseName(tokens.Skip(i + 1), out var nextReadCount);
             names.Add(nextName);
-            i = i + 1 + nextReadCount;
+
+            // 1 DOT token + N name tokens
+            readCount += 1 + nextReadCount;
+            i += 1 + nextReadCount;
         }
 
         return new NameList(name, [.. names]);
@@ -599,6 +613,17 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public IName ParseName()
+    {
+        var keyword = TryParseKeyword();
+        if (keyword != null)
+        {
+            return keyword;
+        }
+
+        return ParseText();
+    }
+
     public static IName ParseName(IEnumerable<Token> tokens, out int readCount)
     {
         if (!tokens.Any())
