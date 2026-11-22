@@ -1,0 +1,232 @@
+# The grammar Aip160.Core's Parser implements.
+#
+# This is ebnf-grammar.txt (the AIP-160 grammar), written against the tokens
+# the Lexer produces and with the small changes below. Each changed rule has a
+# "Change:" note.
+#
+# * Optional whitespace is written out as [WS] wherever it's allowed. The
+#   original only says in a comment that restrictions are "not whitespace
+#   sensitive".
+# * Optional whitespace is allowed around function arguments.
+# * The Lexer splits a leading `-` off a word as MINUS and reads AND, OR and
+#   NOT as keywords. The `text` rule joins those back together, so TEXT can
+#   start with `-` as the original allows.
+# * Where the original is ambiguous, the notes say which reading is used.
+#
+# Whitespace that is not written as WS or [WS] below is not allowed. That
+# includes whitespace at the start or end of the filter, and whitespace just
+# inside the parentheses of a composite.
+
+
+# ---------------------------------------------------------------------------
+# Tokens
+# ---------------------------------------------------------------------------
+#
+# WS              one or more whitespace characters
+# LESS_EQUALS     <=
+# LESS_THAN       <
+# GREATER_EQUALS  >=
+# GREATER_THAN    >
+# NOT_EQUALS      !=
+# EQUALS          =
+# HAS             :
+# MINUS           -
+# DOT             .
+# LPAREN          (
+# RPAREN          )
+# COMMA           ,
+# STRING          text in single or double quotes. A backslash escapes the
+#                 next character. The value is stored without the quotes or
+#                 escaping backslashes.
+# AND, OR, NOT    a word that is exactly AND, OR or NOT (case-sensitive)
+# TEXT            any other word: a run of characters other than whitespace,
+#                 quotes, or . ( ) , < > = ! :
+#                 Change: TEXT never starts with `-`. A `-` at the start of a
+#                 word is a MINUS token; a `-` later in a word is part of the
+#                 TEXT (`a-b`, `2024-01-01`, `1-`).
+#
+# A `!` not followed by `=` is an error.
+
+
+# ---------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------
+
+# Filter, possibly empty.
+filter
+    : [expression]
+    ;
+
+# Expressions may either be a conjunction (AND) of sequences or a simple
+# sequence. AND binds less tightly than OR, the reverse of SQL.
+#
+# Example: `a b AND c AND d`
+expression
+    : sequence {WS AND WS sequence}
+    ;
+
+# Sequence is composed of one or more whitespace (WS) separated factors.
+#
+# `WS AND WS` ends the sequence rather than starting another factor. When AND
+# is not followed by WS it is read as a name instead: `a AND(b)` is the
+# sequence of `a` and a call to a function named AND.
+#
+# Example: `New York Giants OR Yankees`
+sequence
+    : factor {WS factor}
+    ;
+
+# Factors may either be a disjunction (OR) of terms or a simple term.
+#
+# As with AND, OR not followed by WS is read as a name.
+#
+# Example: `a < 10 OR a >= 100`
+factor
+    : term {WS OR WS term}
+    ;
+
+# Terms may either be unary or simple expressions.
+#
+# Unary expressions negate the simple expression, either mathematically `-`
+# or logically `NOT`. The negation styles may be used interchangeably.
+#
+# A MINUS at the start of a term is always negation, so `-30` negates `30`
+# rather than being the text `-30`. Any MINUS after it belongs to the text, so
+# `--a` negates the text `-a`, and so does `NOT -a`.
+#
+# Examples:
+# * logical not     : `NOT (a OR b)`
+# * alternative not : `-file:".java"`
+# * negation        : `-30`
+term
+    : [(NOT WS | MINUS)] simple
+    ;
+
+# Simple expressions may either be a restriction or a nested (composite)
+# expression.
+simple
+    : restriction
+    | composite
+    ;
+
+# Restrictions express a relationship between a comparable value and a
+# single argument. When the restriction only specifies a comparable
+# without an operator, this is a global restriction.
+#
+# Change: the original's "restrictions are not whitespace sensitive" is
+# written out as optional WS on both sides of the comparator. A WS after the
+# comparable belongs to the restriction only if a comparator follows it;
+# otherwise it separates factors in a sequence.
+#
+# Examples:
+# * equality         : `package=com.google`
+# * inequality       : `msg != 'hello'`
+# * greater than     : `1 > 0`
+# * greater or equal : `2.5 >= 2.4`
+# * less than        : `yesterday < request.time`
+# * less or equal    : `experiment.rollout <= cohort(request.user)`
+# * has              : `map:key`
+# * global           : `prod`
+restriction
+    : comparable [[WS] comparator [WS] arg]
+    ;
+
+# Comparable may either be a member or function.
+#
+# Both start with a dotted path, so the path is read ahead to see whether an
+# LPAREN follows it.
+comparable
+    : member
+    | function
+    ;
+
+# Member expressions are either value or DOT qualified field references.
+#
+# Example: `expr.type_map.1.type`
+member
+    : value {DOT field}
+    ;
+
+# Function calls may use simple or qualified names with zero or more
+# arguments.
+#
+# Change: optional WS after LPAREN, so `f( )` and `f( a)` are allowed. See
+# argList for the WS around each argument.
+#
+# Examples:
+# * `regex(m.key, '^.*prod.*$')`
+# * `math.mem('30mb')`
+function
+    : name {DOT name} LPAREN [WS] [argList] RPAREN
+    ;
+
+# Comparators supported by list filters.
+comparator
+    : LESS_EQUALS      # <=
+    | LESS_THAN        # <
+    | GREATER_EQUALS   # >=
+    | GREATER_THAN     # >
+    | NOT_EQUALS       # !=
+    | EQUALS           # =
+    | HAS              # :
+    ;
+
+# Composite is a parenthesized expression, commonly used to group
+# terms or clarify operator precedence.
+#
+# Example: `(msg.endsWith('world') AND retries < 10)`
+composite
+    : LPAREN expression RPAREN
+    ;
+
+# Value may either be a TEXT or STRING.
+#
+# Change: `text` in place of TEXT, so a value can start with `-`.
+value
+    : text
+    | STRING
+    ;
+
+# Fields may be either a value or a keyword.
+field
+    : value
+    | keyword
+    ;
+
+# Names may either be TEXT or a keyword.
+#
+# Change: `text` in place of TEXT, so a name can start with `-`.
+name
+    : text
+    | keyword
+    ;
+
+# Change: new rule. Joins the tokens the Lexer split apart back into the
+# original's TEXT, which is a free-form run of characters without WS or DOT.
+#
+# A run of minuses is text by itself, and a keyword after a minus is part of
+# the text.
+#
+# Examples: `-1`, `--a`, `-NOT`, `-`
+text
+    : MINUS {MINUS} [TEXT | keyword]
+    | TEXT
+    ;
+
+# Change: optional WS before and after each argument, so `f(a , b )` is
+# allowed. Together with the [WS] after LPAREN in function, any argument may
+# have whitespace around it.
+argList
+    : arg [WS] {COMMA [WS] arg [WS]}
+    ;
+
+arg
+    : comparable
+    | composite
+    ;
+
+keyword
+    : NOT
+    | AND
+    | OR
+    ;

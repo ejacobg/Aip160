@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/docs/">
     <File Path="docs/ebnf-grammar.txt" />
+    <File Path="docs/parser-grammar.txt" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="CLAUDE.md" />
