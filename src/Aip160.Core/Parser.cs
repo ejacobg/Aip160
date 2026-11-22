@@ -29,6 +29,9 @@ public class Parser
 
         var expression = ParseExpression();
 
+        if (!CurrTokenIs(TokenKind.End))
+            throw new Exception($"Expected End, got {_currToken.Kind}");
+
         return new Filter(expression);
     }
 
@@ -216,26 +219,7 @@ public class Parser
         if (CurrTokenIs(TokenKind.String))
             return ParseMember();
 
-        if (CurrTokenIs(TokenKind.Minus))
-        {
-            // A run of minuses is text on its own; the TEXT or keyword after it is optional.
-            traversal.AddRange(ParseMinusRun());
-
-            if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
-            {
-                traversal.Add(_currToken);
-                AdvanceTokens(1);
-            }
-        }
-        else if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
-        {
-            traversal.Add(_currToken);
-            AdvanceTokens(1);
-        }
-        else
-        {
-            throw new Exception($"Expected String, Minus, Text, Not, And, Or, got {_currToken.Kind}");
-        }
+        traversal.AddRange(ParseNameTokens());
 
         while (CurrTokenIs(TokenKind.Dot))
         {
@@ -248,28 +232,7 @@ public class Parser
                 return ParseMember();
             }
 
-            if (CurrTokenIs(TokenKind.Minus))
-            {
-                traversal.AddRange(ParseMinusRun());
-
-                if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
-                {
-                    traversal.Add(_currToken);
-                    AdvanceTokens(1);
-                }
-
-                continue;
-            }
-
-            if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
-            {
-                traversal.Add(_currToken);
-                AdvanceTokens(1);
-            }
-            else
-            {
-                throw new Exception($"Expected String, Minus, Text, Not, And, Or, got {_currToken.Kind}");
-            }
+            traversal.AddRange(ParseNameTokens());
         }
 
         var traversalEndsWithLParen = CurrTokenIs(TokenKind.LParen);
@@ -535,6 +498,18 @@ public class Parser
         return ParseText();
     }
 
+    public List<Token> ParseNameTokens()
+    {
+        if (CurrTokenIsKeyword())
+        {
+            var currToken = _currToken;
+            AdvanceTokens(1);
+            return [currToken];
+        }
+
+        return ParseTextTokens();
+    }
+
     /// <summary>
     /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
     /// </summary>
@@ -553,27 +528,30 @@ public class Parser
     /// </remarks>
     public Text ParseText()
     {
-        var minusRun = ParseMinusRun();
-        if (minusRun.Count != 0)
+        return new Text(string.Join("", ParseTextTokens().Select(t => t.Value)));
+    }
+
+    public List<Token> ParseTextTokens()
+    {
+        if (CurrTokenIs(TokenKind.Minus))
         {
+            var textTokens = ParseMinusRun();
             if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
             {
-                minusRun.Add(_currToken);
+                textTokens.Add(_currToken);
                 AdvanceTokens(1);
             }
-
-            return new Text(string.Join("", minusRun.Select(t => t.Value)));
+            return textTokens;
         }
 
         if (CurrTokenIs(TokenKind.Text))
         {
-            var text = new Text(_currToken.Value);
+            var currToken = _currToken;
             AdvanceTokens(1);
-            return text;
-
+            return [currToken];
         }
 
-        throw new Exception($"Expected Minus, Text, got {_currToken.Kind}");
+        throw new Exception($"Expected Minus, Text, Not, And, Or, got {_currToken.Kind}");
     }
 
     /// <summary>
