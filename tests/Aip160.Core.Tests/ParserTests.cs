@@ -165,6 +165,49 @@ public sealed class ParserTests
     public void Not_BindsTighterThanOr() =>
         AssertParses("NOT a OR b", "(or (not a) b)");
 
+    // Leading minus in text
+    //
+    // TEXT may contain `-`, but the lexer splits a leading one off as MINUS. Outside the start of a
+    // term, the parser joins the run back into one text value: MINUS {MINUS} [TEXT | keyword].
+    // The timeout turns a parser loop that never ends into a failure instead of a stuck run.
+
+    [TestMethod]
+    [Timeout(2000)]
+    [DataRow("a > -2.5", "(> a -2.5)")]
+    [DataRow("a = ---1", "(= a ---1)")]
+    [DataRow("a = -NOT", "(= a -NOT)")]
+    [DataRow("a = -AND b", "(seq (= a -AND) b)")]
+    [DataRow("a = -", "(= a -)")]
+    [DataRow("x = -.b", "(= x -.b)")]
+    [DataRow("f(-1)", "f(-1)")]
+    public void LeadingMinus_InValue(string input, string expected) =>
+        AssertParses(input, expected);
+
+    [TestMethod]
+    [Timeout(2000)]
+    [DataRow("a.-b", "a.-b")]
+    [DataRow("a.--b.c", "a.--b.c")]
+    [DataRow("a.b.-c = 1", "(= a.b.-c 1)")]
+    [DataRow("x = -a.'b'", "(= x -a.\"b\")")]
+    public void LeadingMinus_InMemberPath(string input, string expected) =>
+        AssertParses(input, expected);
+
+    [TestMethod]
+    [Timeout(2000)]
+    [DataRow("x = -f(y)", "(= x -f(y))")]
+    [DataRow("x = -a.b(y)", "(= x -a.b(y))")]
+    [DataRow("x = a.-b(y)", "(= x a.-b(y))")]
+    public void LeadingMinus_InFunctionName(string input, string expected) =>
+        AssertParses(input, expected);
+
+    [TestMethod]
+    [Timeout(2000)]
+    [DataRow("--a", "(not -a)")]
+    [DataRow("NOT -a", "(not -a)")]
+    [DataRow("-f(x)", "(not f(x))")]
+    public void LeadingMinus_AfterNegation(string input, string expected) =>
+        AssertParses(input, expected);
+
     // OR
 
     [TestMethod]

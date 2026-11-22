@@ -204,35 +204,51 @@ public class Parser
     ///     | function
     ///     ;
     /// </code>
+    /// A member and a function both start with a dotted path, so this reads ahead through the
+    /// path to see whether an <c>LPAREN</c> follows. It then pushes the path back with
+    /// <see cref="PushBackTokens"/> and parses it again as a <see cref="ParseFunction()"/> or
+    /// <see cref="ParseMember"/>.
     /// </summary>
     public Ast.IComparable ParseComparable()
     {
         var traversal = new List<Token>();
 
-        switch (_currToken.Kind)
+        if (CurrTokenIs(TokenKind.String))
+            return ParseMember();
+
+        if (CurrTokenIs(TokenKind.Minus))
         {
-            case TokenKind.Minus:
-                traversal.AddRange(ParseMinusRun());
-                break;
-            case TokenKind.Text:
-            case TokenKind.Not:
-            case TokenKind.And:
-            case TokenKind.Or:
+            // A run of minuses is text on its own; the TEXT or keyword after it is optional.
+            traversal.AddRange(ParseMinusRun());
+
+            if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
+            {
                 traversal.Add(_currToken);
                 AdvanceTokens(1);
-                break;
-            case TokenKind.String:
-                return ParseMember();
-            default:
-                throw new Exception($"Expected Minus, Text, Not, And, Or, String, got {_currToken.Kind}");
+            }
+        }
+        else if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
+        {
+            traversal.Add(_currToken);
+            AdvanceTokens(1);
+        }
+        else
+        {
+            throw new Exception($"Expected String, Minus, Text, Not, And, Or, got {_currToken.Kind}");
         }
 
-        var traversalHasString = false;
         while (CurrTokenIs(TokenKind.Dot))
         {
-            var nextToken = PeekNextToken();
+            traversal.Add(_currToken);
+            AdvanceTokens(1);
 
-            if (nextToken.Kind == TokenKind.Minus)
+            if (CurrTokenIs(TokenKind.String))
+            {
+                PushBackTokens(traversal);
+                return ParseMember();
+            }
+
+            if (CurrTokenIs(TokenKind.Minus))
             {
                 traversal.AddRange(ParseMinusRun());
 
@@ -241,33 +257,24 @@ public class Parser
                     traversal.Add(_currToken);
                     AdvanceTokens(1);
                 }
+
                 continue;
             }
 
-            switch (nextToken.Kind)
+            if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
             {
-                case TokenKind.Text:
-                case TokenKind.Not:
-                case TokenKind.And:
-                case TokenKind.Or:
-                    break;
-                case TokenKind.String:
-                    traversalHasString = true;
-                    break;
-                default:
-                    throw new Exception($"Expected Text, Not, And, Or, String, got {nextToken.Kind}");
+                traversal.Add(_currToken);
+                AdvanceTokens(1);
             }
-            traversal.Add(_currToken);
-            traversal.Add(nextToken);
-            AdvanceTokens(2);
+            else
+            {
+                throw new Exception($"Expected String, Minus, Text, Not, And, Or, got {_currToken.Kind}");
+            }
         }
 
         var traversalEndsWithLParen = CurrTokenIs(TokenKind.LParen);
 
         PushBackTokens(traversal);
-
-        if (traversalHasString)
-            return ParseMember();
 
         if (traversalEndsWithLParen)
             return ParseFunction();
@@ -380,13 +387,21 @@ public class Parser
     ///     ;
     /// </code>
     /// </summary>
-    /// <param name="nameList">The already-parsed <c>name {DOT name}</c> part.</param>
     public Function ParseFunction()
     {
         var nameList = ParseNameList();
         return ParseFunction(nameList);
     }
 
+    /// <summary>
+    /// The <c>LPAREN [argList] RPAREN</c> part of:
+    /// <code>
+    /// function
+    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <param name="nameList">The already-parsed <c>name {DOT name}</c> part.</param>
     public Function ParseFunction(NameList nameList)
     {
         ParseToken(TokenKind.LParen);
@@ -408,6 +423,13 @@ public class Parser
     /// <code>
     /// value
     ///     : TEXT
+    ///     | STRING
+    ///     ;
+    /// </code>
+    /// <c>TEXT</c> may start with <c>-</c>, so it's read with <see cref="ParseText"/>:
+    /// <code>
+    /// value
+    ///     : text
     ///     | STRING
     ///     ;
     /// </code>
@@ -450,7 +472,6 @@ public class Parser
     ///     ;
     /// </code>
     /// </summary>
-    /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
     public NameList ParseNameList()
     {
         var name = ParseName();
@@ -495,8 +516,14 @@ public class Parser
     ///     | keyword
     ///     ;
     /// </code>
+    /// <c>TEXT</c> may start with <c>-</c>, so it's read with <see cref="ParseText"/>:
+    /// <code>
+    /// name
+    ///     : text
+    ///     | keyword
+    ///     ;
+    /// </code>
     /// </summary>
-    /// <param name="token">An already-read token. No tokens are consumed.</param>
     public IName ParseName()
     {
         var keyword = TryParseKeyword();
@@ -511,6 +538,19 @@ public class Parser
     /// <summary>
     /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
     /// </summary>
+    /// <remarks>
+    /// The lexer splits off a <c>-</c> at the start of a word as <see cref="TokenKind.Minus"/>, and
+    /// reads a word that is exactly <c>AND</c>, <c>OR</c> or <c>NOT</c> as a keyword. This joins those
+    /// tokens back into one text value:
+    /// <code>
+    /// text
+    ///     : MINUS {MINUS} [TEXT | keyword]
+    ///     | TEXT
+    ///     ;
+    /// </code>
+    /// For example, <c>-1</c>, <c>--a</c>, <c>-NOT</c> and <c>-</c> are each a single text value.
+    /// A <c>-</c> at the start of a term is negation instead; <see cref="ParseTerm"/> consumes it first.
+    /// </remarks>
     public Text ParseText()
     {
         var minusRun = ParseMinusRun();
@@ -607,6 +647,16 @@ public class Parser
         return new Keyword(kind.Value);
     }
 
+    /// <summary>
+    /// The <c>MINUS {MINUS}</c> part of:
+    /// <code>
+    /// text
+    ///     : MINUS {MINUS} [TEXT | keyword]
+    ///     | TEXT
+    ///     ;
+    /// </code>
+    /// </summary>
+    /// <returns>The <see cref="TokenKind.Minus"/> tokens read, which is empty if the current token isn't one.</returns>
     public List<Token> ParseMinusRun()
     {
         var minusRun = new List<Token>();
@@ -646,6 +696,17 @@ public class Parser
         }
     }
 
+    /// <summary>
+    /// Puts <paramref name="tokens"/> back in front of the current token, so they are read again
+    /// before anything else. Afterwards the first pushed token is the current token, followed by
+    /// the rest of <paramref name="tokens"/>, the previous current token, and anything already
+    /// buffered.
+    /// </summary>
+    /// <param name="tokens">The tokens to push back. If empty, nothing changes.</param>
+    /// <remarks>
+    /// <see cref="ParseComparable"/> always pushes back at least one token, since it throws
+    /// before reading ahead if the path doesn't start with a valid segment.
+    /// </remarks>
     private void PushBackTokens(IEnumerable<Token> tokens)
     {
         var buffer = new Queue<Token>(tokens);
