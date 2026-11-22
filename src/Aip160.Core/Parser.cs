@@ -6,7 +6,7 @@ public class Parser
 {
     private readonly Lexer _lexer;
     private Token _currToken;
-    private readonly Queue<Token> _nextTokens;
+    private Queue<Token> _nextTokens;
 
     public Parser(Lexer lexer)
     {
@@ -194,17 +194,7 @@ public class Parser
 
         return new Restriction(comparable, null);
 
-        static bool TokenIsComparator(Token token) => token.Kind switch
-        {
-            TokenKind.LessThan or
-            TokenKind.LessEquals or
-            TokenKind.GreaterThan or
-            TokenKind.GreaterEquals or
-            TokenKind.Equals or
-            TokenKind.NotEquals or
-            TokenKind.Has => true,
-            _ => false,
-        };
+        static bool TokenIsComparator(Token token) => token.Kind.IsComparator();
     }
 
     /// <summary>
@@ -221,6 +211,9 @@ public class Parser
 
         switch (_currToken.Kind)
         {
+            case TokenKind.Minus:
+                traversal.AddRange(ParseMinusRun());
+                break;
             case TokenKind.Text:
             case TokenKind.Not:
             case TokenKind.And:
@@ -231,13 +224,26 @@ public class Parser
             case TokenKind.String:
                 return ParseMember();
             default:
-                throw new Exception($"Expected Text, Not, And, Or, got {_currToken.Kind}");
+                throw new Exception($"Expected Minus, Text, Not, And, Or, String, got {_currToken.Kind}");
         }
 
         var traversalHasString = false;
         while (CurrTokenIs(TokenKind.Dot))
         {
             var nextToken = PeekNextToken();
+
+            if (nextToken.Kind == TokenKind.Minus)
+            {
+                traversal.AddRange(ParseMinusRun());
+
+                if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
+                {
+                    traversal.Add(_currToken);
+                    AdvanceTokens(1);
+                }
+                continue;
+            }
+
             switch (nextToken.Kind)
             {
                 case TokenKind.Text:
@@ -251,25 +257,31 @@ public class Parser
                 default:
                     throw new Exception($"Expected Text, Not, And, Or, String, got {nextToken.Kind}");
             }
-
             traversal.Add(_currToken);
             traversal.Add(nextToken);
             AdvanceTokens(2);
         }
 
+
+
         if (traversalHasString)
         {
-            return ParseMember(traversal);
+            var member = ParseMember(traversal, out var readCount);
+            PushBackTokens(traversal.Skip(readCount));
+            return member;
         }
 
         if (CurrTokenIs(TokenKind.LParen))
         {
-            var nameList = ParseNameList(traversal);
+            var nameList = ParseNameList(traversal, out var readCount);
+            PushBackTokens(traversal.Skip(readCount));
             return ParseFunction(nameList);
         }
         else
         {
-            return ParseMember(traversal);
+            var member = ParseMember(traversal, out var readCount);
+            PushBackTokens(traversal.Skip(readCount));
+            return member;
         }
     }
 
@@ -379,12 +391,12 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
-    public static Member ParseMember(IReadOnlyList<Token> tokens)
+    public static Member ParseMember(IReadOnlyList<Token> tokens, out int readCount)
     {
-        var value = ParseValue(tokens[0]);
+        var value = ParseValue(tokens, out readCount);
 
         var fields = new List<IField>();
-        for (var i = 1; i < tokens.Count; i += 2)
+        for (var i = readCount; i < tokens.Count;)
         {
             if (tokens[i].Kind != TokenKind.Dot)
             {
@@ -394,8 +406,9 @@ public class Parser
             {
                 throw new Exception("Expected field after Dot, but no more tokens");
             }
-            var field = ParseField(tokens[i + 1]);
+            var field = ParseField(tokens.Skip(i + 1), out var fieldReadCount);
             fields.Add(field);
+            i = i + 1 + fieldReadCount;
         }
 
         return new Member(value, [.. fields]);
@@ -438,9 +451,10 @@ public class Parser
     {
         return _currToken.Kind switch
         {
+            TokenKind.Minus => ParseText(),
             TokenKind.Text => ParseText(),
             TokenKind.String => ParseString(),
-            _ => throw new Exception($"Expected Text or String, got {_currToken.Kind}")
+            _ => throw new Exception($"Expected Minus, Text, String, got {_currToken.Kind}")
         };
     }
 
@@ -453,14 +467,28 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="token">An already-read token. No tokens are consumed.</param>
-    public static IValue ParseValue(Token token)
+    public static IValue ParseValue(IEnumerable<Token> tokens, out int readCount)
     {
-        return token.Kind switch
+        if (!tokens.Any())
         {
-            TokenKind.Text => new Text(token.Value),
-            TokenKind.String => new Ast.String(token.Value),
-            _ => throw new Exception($"Expected Text or String, got {token.Kind}")
-        };
+            throw new ArgumentException("Tokens collection is empty", nameof(tokens));
+        }
+        
+        var token = tokens.First();
+
+        switch (token.Kind)
+        {
+            case TokenKind.Minus:
+                return ParseText(tokens, out readCount);
+            case TokenKind.Text:
+                readCount = 1;
+                return new Text(token.Value);
+            case TokenKind.String:
+                readCount = 1;
+                return new Ast.String(token.Value);
+            default:
+                throw new Exception($"Expected Minus, Text, String, got {token.Kind}");
+        }
     }
 
     /// <summary>
@@ -491,15 +519,21 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="token">An already-read token. No tokens are consumed.</param>
-    public static IField ParseField(Token token)
+    public static IField ParseField(IEnumerable<Token> tokens, out int readCount)
     {
-        var keyword = TryParseKeyword(token);
+        if (!tokens.Any())
+        {
+            throw new ArgumentException("Tokens collection is empty", nameof(tokens));
+        }
+
+        var keyword = TryParseKeyword(tokens.First());
         if (keyword != null)
         {
+            readCount = 1;
             return keyword;
         }
 
-        return ParseValue(token);
+        return ParseValue(tokens, out readCount);
     }
 
     /// <summary>
@@ -511,12 +545,12 @@ public class Parser
     /// </code>
     /// </summary>
     /// <param name="tokens">The tokens already read by <see cref="ParseComparable"/>.</param>
-    public static NameList ParseNameList(IReadOnlyList<Token> tokens)
+    public static NameList ParseNameList(IReadOnlyList<Token> tokens, out int readCount)
     {
-        var name = ParseName(tokens[0]);
+        var name = ParseName(tokens, out readCount);
 
         var names = new List<IName>();
-        for (var i = 1; i < tokens.Count; i += 2)
+        for (var i = readCount; i < tokens.Count;)
         {
             if (tokens[i].Kind != TokenKind.Dot)
             {
@@ -526,8 +560,9 @@ public class Parser
             {
                 throw new Exception("Expected name after Dot, but no more tokens");
             }
-            var nextName = ParseName(tokens[i + 1]);
+            var nextName = ParseName(tokens.Skip(i + 1), out var nextReadCount);
             names.Add(nextName);
+            i = i + 1 + nextReadCount;
         }
 
         return new NameList(name, [.. names]);
@@ -563,34 +598,33 @@ public class Parser
     ///     ;
     /// </code>
     /// </summary>
-    public IName ParseName()
+    /// <param name="token">An already-read token. No tokens are consumed.</param>
+    public static IName ParseName(IEnumerable<Token> tokens, out int readCount)
     {
-        var keyword = TryParseKeyword();
-        if (keyword != null)
+        if (!tokens.Any())
         {
-            return keyword;
+            throw new ArgumentException("Tokens collection is empty", nameof(tokens));
         }
 
-        return ParseText();
-    }
+        var token = tokens.First();
 
-    /// <summary>
-    /// <code>
-    /// name
-    ///     : TEXT
-    ///     | keyword
-    ///     ;
-    /// </code>
-    /// </summary>
-    /// <param name="token">An already-read token. No tokens are consumed.</param>
-    public static IName ParseName(Token token)
-    {
         var keyword = TryParseKeyword(token);
         if (keyword != null)
         {
+            readCount = 1;
             return keyword;
         }
-        return ParseText(token);
+
+        switch (token.Kind)
+        {
+            case TokenKind.Minus:
+                return ParseText(tokens, out readCount);
+            case TokenKind.Text:
+                readCount = 1;
+                return new Text(token.Value);
+            default:
+                throw new Exception($"Expected Minus, Text, got {token.Kind}");
+        }
     }
 
     /// <summary>
@@ -598,22 +632,51 @@ public class Parser
     /// </summary>
     public Text ParseText()
     {
-        var text = ParseText(_currToken);
-        AdvanceTokens(1);
-        return text;
+        var minusRun = ParseMinusRun();
+        if (minusRun.Count != 0)
+        {
+            if (CurrTokenIs(TokenKind.Text) || CurrTokenIsKeyword())
+            {
+                minusRun.Add(_currToken);
+                AdvanceTokens(1);
+            }
+
+            return new Text(JoinTokenValues(minusRun));
+        }
+
+        if (CurrTokenIs(TokenKind.Text))
+        {
+            var text = new Text(_currToken.Value);
+            AdvanceTokens(1);
+            return text;
+
+        }
+
+        throw new Exception($"Expected Minus, Text, got {_currToken.Kind}");
     }
 
-    /// <summary>
-    /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
-    /// </summary>
-    /// <param name="token">An already-read token. No tokens are consumed.</param>
-    public static Text ParseText(Token token)
+    public static Text ParseText(IEnumerable<Token> tokens, out int readCount)
     {
-        if (token.Kind == TokenKind.Text)
+        if (!tokens.Any())
         {
-            return new Text(token.Value);
+            throw new ArgumentException("Tokens collection is empty", nameof(tokens));
         }
-        throw new Exception($"Expected Text, got {token.Kind}");
+
+        var minusRun = ParseMinusRun(tokens, out readCount);
+
+        var nextToken = tokens.Skip(readCount).FirstOrDefault();
+        if (nextToken == null)
+        {
+            return new Text(JoinTokenValues(minusRun));
+        }
+
+        if (nextToken.Kind == TokenKind.Text || nextToken.Kind.IsKeyword())
+        {
+            readCount++;
+            return new Text(JoinTokenValues(minusRun.Append(nextToken)));
+        }
+
+        throw new Exception($"Expected Minus, Text, got {nextToken.Kind}");
     }
 
     /// <summary>
@@ -687,6 +750,41 @@ public class Parser
         return new Keyword(kind.Value);
     }
 
+    public List<Token> ParseMinusRun()
+    {
+        var minusRun = new List<Token>();
+        while (CurrTokenIs(TokenKind.Minus))
+        {
+            minusRun.Add(_currToken);
+            AdvanceTokens(1);
+        }
+        return minusRun;
+    }
+
+    public static List<Token> ParseMinusRun(IEnumerable<Token> tokens, out int readCount)
+    {
+        var minusRun = new List<Token>();
+        readCount = 0;
+        foreach (var token in tokens)
+        {
+            if (token.Kind == TokenKind.Minus)
+            {
+                minusRun.Add(token);
+                readCount++;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return minusRun;
+    }
+
+    private static string JoinTokenValues(IEnumerable<Token> tokens)
+    {
+        return string.Join("", tokens.Select(t => t.Value));
+    }
+
     private void ParseToken(TokenKind kind)
     {
         if (CurrTokenIs(kind))
@@ -713,6 +811,18 @@ public class Parser
             _currToken = _lexer.NextToken();
             count--;
         }
+    }
+
+    private void PushBackTokens(IEnumerable<Token> tokens)
+    {
+        var buffer = new Queue<Token>(tokens);
+        buffer.Enqueue(_currToken);
+        foreach(var token in _nextTokens)
+        {
+            buffer.Enqueue(token);
+        }
+        _nextTokens = buffer;
+        AdvanceTokens(1);
     }
 
     private Token PeekNextToken()
@@ -748,6 +858,11 @@ public class Parser
     private bool CurrTokenIs(TokenKind kind)
     {
         return _currToken.Kind == kind;
+    }
+
+    private bool CurrTokenIsKeyword()
+    {
+        return _currToken.Kind.IsKeyword();
     }
 
     private bool NextTokenIs(TokenKind kind)
