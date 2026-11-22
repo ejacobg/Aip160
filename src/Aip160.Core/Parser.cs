@@ -63,6 +63,7 @@ public class Parser
     ///     : factor {WS factor}
     ///     ;
     /// </code>
+    /// <c>WS AND WS</c> ends the sequence rather than starting another factor. See <see cref="ParseExpression"/>.
     /// </summary>
     public Sequence ParseSequence()
     {
@@ -108,6 +109,8 @@ public class Parser
     ///     : [(NOT WS | MINUS)] simple
     ///     ;
     /// </code>
+    /// A <c>MINUS</c> at the start of a term is always negation, so <c>-30</c> parses to <c>(isNegated, 30)</c>.
+    /// Any <c>MINUS</c> after it is treated as text, so <c>--a</c> and <c>NOT -a</c> both parse as <c>(isNegated, -a)</c>.
     /// </summary>
     public Term ParseTerm()
     {
@@ -164,10 +167,9 @@ public class Parser
     /// <summary>
     /// <code>
     /// restriction
-    ///     : comparable [comparator arg]
+    ///     : comparable [[WS] comparator [WS] arg]
     ///     ;
     /// </code>
-    /// Spec allows whitespace to exist between the comparable and the comparator, and between the comparator and the arg.
     /// <code>
     /// restriction
     ///     : comparable
@@ -207,10 +209,7 @@ public class Parser
     ///     | function
     ///     ;
     /// </code>
-    /// A member and a function both start with a dotted path, so this reads ahead through the
-    /// path to see whether an <c>LPAREN</c> follows. It then pushes the path back with
-    /// <see cref="PushBackTokens"/> and parses it again as a <see cref="ParseFunction()"/> or
-    /// <see cref="ParseMember"/>.
+    /// Lookahead is needed since members and functions share the dotted.navigation.syntax.
     /// </summary>
     public Ast.IComparable ParseComparable()
     {
@@ -246,17 +245,10 @@ public class Parser
     }
 
     /// <summary>
-    /// The <c>[comparator arg]</c> part of:
+    /// The <c>comparator [WS] arg</c> part of:
     /// <code>
     /// restriction
-    ///     : comparable [comparator arg]
-    ///     ;
-    /// </code>
-    /// Whitespace is allowed between the comparator and the arg.
-    /// <code>
-    /// condition
-    ///     : comparator arg
-    ///     | comparator WS arg
+    ///     : comparable [[WS] comparator [WS] arg]
     ///     ;
     /// </code>
     /// </summary>
@@ -265,8 +257,9 @@ public class Parser
         var comparator = TryParseComparator();
         if (comparator == null)
             throw new Exception($"Expected comparator, got {_currToken.Kind}");
-        if (CurrTokenIs(TokenKind.Whitespace))
-            AdvanceTokens(1);
+
+        TryParseToken(TokenKind.Whitespace);
+
         var arg = ParseArg();
         return new Condition(comparator, arg);
     }
@@ -284,7 +277,6 @@ public class Parser
     ///     ;
     /// </code>
     /// </summary>
-    /// <returns>The comparator, or <see langword="null"/> if the current token isn't one.</returns>
     public Comparator? TryParseComparator()
     {
         var comparator = _currToken.Kind switch
@@ -346,7 +338,7 @@ public class Parser
     /// <summary>
     /// <code>
     /// function
-    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     : name {DOT name} LPAREN [WS] [argList] RPAREN
     ///     ;
     /// </code>
     /// </summary>
@@ -357,10 +349,10 @@ public class Parser
     }
 
     /// <summary>
-    /// The <c>LPAREN [argList] RPAREN</c> part of:
+    /// The <c>LPAREN [WS] [argList] RPAREN</c> part of:
     /// <code>
     /// function
-    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     : name {DOT name} LPAREN [WS] [argList] RPAREN
     ///     ;
     /// </code>
     /// </summary>
@@ -368,6 +360,8 @@ public class Parser
     public Function ParseFunction(NameList nameList)
     {
         ParseToken(TokenKind.LParen);
+
+        TryParseToken(TokenKind.Whitespace);
 
         if (CurrTokenIs(TokenKind.RParen))
         {
@@ -383,13 +377,6 @@ public class Parser
     }
 
     /// <summary>
-    /// <code>
-    /// value
-    ///     : TEXT
-    ///     | STRING
-    ///     ;
-    /// </code>
-    /// <c>TEXT</c> may start with <c>-</c>, so it's read with <see cref="ParseText"/>:
     /// <code>
     /// value
     ///     : text
@@ -431,7 +418,7 @@ public class Parser
     /// The <c>name {DOT name}</c> part of:
     /// <code>
     /// function
-    ///     : name {DOT name} LPAREN [argList] RPAREN
+    ///     : name {DOT name} LPAREN [WS] [argList] RPAREN
     ///     ;
     /// </code>
     /// </summary>
@@ -453,7 +440,7 @@ public class Parser
     /// <summary>
     /// <code>
     /// argList
-    ///     : arg { COMMA arg }
+    ///     : arg [WS] {COMMA [WS] arg [WS]}
     ///     ;
     /// </code>
     /// </summary>
@@ -461,25 +448,22 @@ public class Parser
     {
         var arg = ParseArg();
 
+        TryParseToken(TokenKind.Whitespace);
+
         var nextArgs = new List<IArg>();
         while (CurrTokenIs(TokenKind.Comma))
         {
             AdvanceTokens(1);
+            TryParseToken(TokenKind.Whitespace);
             var nextArg = ParseArg();
             nextArgs.Add(nextArg);
+            TryParseToken(TokenKind.Whitespace);
         }
 
         return new ArgList(arg, [.. nextArgs]);
     }
 
     /// <summary>
-    /// <code>
-    /// name
-    ///     : TEXT
-    ///     | keyword
-    ///     ;
-    /// </code>
-    /// <c>TEXT</c> may start with <c>-</c>, so it's read with <see cref="ParseText"/>:
     /// <code>
     /// name
     ///     : text
@@ -498,6 +482,14 @@ public class Parser
         return ParseText();
     }
 
+    /// <summary>
+    /// <code>
+    /// name
+    ///     : text
+    ///     | keyword
+    ///     ;
+    /// </code>
+    /// </summary>
     public List<Token> ParseNameTokens()
     {
         if (CurrTokenIsKeyword())
@@ -511,19 +503,18 @@ public class Parser
     }
 
     /// <summary>
-    /// The <c>TEXT</c> terminal: free-form characters without whitespace or <c>.</c> (dot).
-    /// </summary>
-    /// <remarks>
-    /// The lexer splits off a <c>-</c> at the start of a word as <see cref="TokenKind.Minus"/>, and
-    /// reads a word that is exactly <c>AND</c>, <c>OR</c> or <c>NOT</c> as a keyword. This joins those
-    /// tokens back into one text value:
     /// <code>
     /// text
     ///     : MINUS {MINUS} [TEXT | keyword]
     ///     | TEXT
     ///     ;
     /// </code>
-    /// For example, <c>-1</c>, <c>--a</c>, <c>-NOT</c> and <c>-</c> are each a single text value.
+    /// The original grammar's <c>TEXT</c>: free-form characters without whitespace or <c>.</c> (dot).
+    /// </summary>
+    /// <remarks>
+    /// The lexer splits off a <c>-</c> at the start of a word as <see cref="TokenKind.Minus"/>, and
+    /// reads a word that is exactly <c>AND</c>, <c>OR</c> or <c>NOT</c> as a keyword. This joins those
+    /// tokens back into one text value. For example, <c>-1</c>, <c>--a</c>, <c>-NOT</c> and <c>-</c> are each a single text value.
     /// A <c>-</c> at the start of a term is negation instead; <see cref="ParseTerm"/> consumes it first.
     /// </remarks>
     public Text ParseText()
@@ -531,6 +522,14 @@ public class Parser
         return new Text(string.Join("", ParseTextTokens().Select(t => t.Value)));
     }
 
+    /// <summary>
+    /// <code>
+    /// text
+    ///     : MINUS {MINUS} [TEXT | keyword]
+    ///     | TEXT
+    ///     ;
+    /// </code>
+    /// </summary>
     public List<Token> ParseTextTokens()
     {
         if (CurrTokenIs(TokenKind.Minus))
@@ -654,6 +653,12 @@ public class Parser
             throw new Exception($"Expected {kind}, got {_currToken.Kind}");
     }
 
+    private void TryParseToken(TokenKind kind)
+    {
+        if (CurrTokenIs(kind))
+            AdvanceTokens(1);
+    }
+
     private void AdvanceTokens(int count)
     {
         if (count <= 0)
@@ -675,16 +680,8 @@ public class Parser
     }
 
     /// <summary>
-    /// Puts <paramref name="tokens"/> back in front of the current token, so they are read again
-    /// before anything else. Afterwards the first pushed token is the current token, followed by
-    /// the rest of <paramref name="tokens"/>, the previous current token, and anything already
-    /// buffered.
+    /// Forces the given tokens to the front of the sequence. The current token and the set of next tokens are sent to the back of the queue.
     /// </summary>
-    /// <param name="tokens">The tokens to push back. If empty, nothing changes.</param>
-    /// <remarks>
-    /// <see cref="ParseComparable"/> always pushes back at least one token, since it throws
-    /// before reading ahead if the path doesn't start with a valid segment.
-    /// </remarks>
     private void PushBackTokens(IEnumerable<Token> tokens)
     {
         var buffer = new Queue<Token>(tokens);

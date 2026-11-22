@@ -132,8 +132,26 @@ public sealed class ParserTests
         AssertParses("f(a.b,'c',g(d))", "f(a.b, \"c\", g(d))");
 
     [TestMethod]
-    public void Function_WhitespaceAfterComma() =>
-        AssertParses("f(x, y)", "f(x, y)");
+    [DataRow("f( )", "f()")]
+    [DataRow("f( a)", "f(a)")]
+    [DataRow("f(a )", "f(a)")]
+    [DataRow("f( a )", "f(a)")]
+    [DataRow("f(x, y)", "f(x, y)")]
+    [DataRow("f(a , b)", "f(a, b)")]
+    [DataRow("f(a ,b)", "f(a, b)")]
+    [DataRow("f( a , b )", "f(a, b)")]
+    [DataRow("f(  a  ,  b  )", "f(a, b)")]
+    [DataRow("f(\n a,\tb\n)", "f(a, b)")]
+    [DataRow("f( (a OR b) , c )", "f((group (or a b)), c)")]
+    [DataRow("f( g( x ) , 'y' )", "f(g(x), \"y\")")]
+    [DataRow("f( -1 )", "f(-1)")]
+    [DataRow("a = f( x ) AND b", "(and (= a f(x)) b)")]
+    public void Function_OptionalWhitespaceAroundArgs(string input, string expected) =>
+        AssertParses(input, expected);
+
+    [TestMethod]
+    public void Function_WhitespaceBeforeLParen_IsSequenceNotCall() =>
+        AssertParses("f (a)", "(seq f (group a))");
 
     [TestMethod]
     public void Function_CompositeArg() =>
@@ -325,6 +343,11 @@ public sealed class ParserTests
     [DataRow("f(a")]
     [DataRow("f(a,")]
     [DataRow("f(,a)")]
+    [DataRow("f( , a)")]
+    [DataRow("f(a,, b)")]
+    [DataRow("f( a , )")]
+    [DataRow("f(a b)")]
+    [DataRow("f(a OR b)")]
     public void InvalidInput_Throws(string input) =>
         Assert.Throws<Exception>(() => Parse(input));
 }
