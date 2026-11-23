@@ -16,14 +16,15 @@ public sealed class LexerTests
         return [.. tokens];
     }
 
-    private static Token T(TokenKind kind, string value) => new(kind, value);
+    // Most tests only check kinds and values; the Positions tests check Start and Length.
+    private static (TokenKind Kind, string Value) T(TokenKind kind, string value) => (kind, value);
 
-    private static readonly Token End = T(TokenKind.End, "");
-    private static readonly Token Space = T(TokenKind.Whitespace, " ");
+    private static readonly (TokenKind, string) End = T(TokenKind.End, "");
+    private static readonly (TokenKind, string) Space = T(TokenKind.Whitespace, " ");
 
-    private static void AssertTokens(string input, params Token[] expected)
+    private static void AssertTokens(string input, params (TokenKind Kind, string Value)[] expected)
     {
-        var actual = Tokenize(input);
+        var actual = Tokenize(input).Select(t => (t.Kind, t.Value)).ToArray();
         CollectionAssert.AreEqual(expected, actual,
             $"Got: {string.Join(", ", actual.Select(t => $"{t.Kind}({t.Value})"))}");
     }
@@ -36,8 +37,34 @@ public sealed class LexerTests
     {
         var lexer = new Lexer("a");
         lexer.NextToken();
-        Assert.AreEqual(End, lexer.NextToken());
-        Assert.AreEqual(End, lexer.NextToken());
+        Assert.AreEqual(new Token(TokenKind.End, "", 1, 0), lexer.NextToken());
+        Assert.AreEqual(new Token(TokenKind.End, "", 1, 0), lexer.NextToken());
+    }
+
+    [TestMethod]
+    public void Positions_CoverTheSourceText()
+    {
+        // 0         1
+        // 0123456789012345
+        // a.b  <= 'x\'y' -1
+        var tokens = Tokenize("a.b  <= 'x\\'y' -1");
+
+        var expected = new[]
+        {
+            new Token(TokenKind.Text, "a", 0, 1),
+            new Token(TokenKind.Dot, ".", 1, 1),
+            new Token(TokenKind.Text, "b", 2, 1),
+            new Token(TokenKind.Whitespace, "  ", 3, 2),
+            new Token(TokenKind.LessEquals, "<=", 5, 2),
+            new Token(TokenKind.Whitespace, " ", 7, 1),
+            // The value drops the quotes and backslash, but the length covers the source text.
+            new Token(TokenKind.String, "x'y", 8, 6),
+            new Token(TokenKind.Whitespace, " ", 14, 1),
+            new Token(TokenKind.Minus, "-", 15, 1),
+            new Token(TokenKind.Text, "1", 16, 1),
+            new Token(TokenKind.End, "", 17, 0),
+        };
+        CollectionAssert.AreEqual(expected, tokens);
     }
 
     [TestMethod]
@@ -130,9 +157,22 @@ public sealed class LexerTests
     [DataRow("'abc\\'")]
     [DataRow("'")]
     public void UnterminatedString_Throws(string input) =>
-        Assert.ThrowsExactly<InvalidOperationException>(() => Tokenize(input));
+        Assert.ThrowsExactly<FilterSyntaxException>(() => Tokenize(input));
 
     [TestMethod]
-    public void LoneBang_Throws() =>
-        Assert.ThrowsExactly<InvalidOperationException>(() => Tokenize("a ! b"));
+    public void UnterminatedString_ErrorCoversRestOfInput()
+    {
+        var ex = Assert.ThrowsExactly<FilterSyntaxException>(() => Tokenize("a = 'abc"));
+        Assert.AreEqual(4, ex.Position);
+        Assert.AreEqual(4, ex.Length);
+        StringAssert.Contains(ex.Reason, "Unterminated string");
+    }
+
+    [TestMethod]
+    public void LoneBang_Throws()
+    {
+        var ex = Assert.ThrowsExactly<FilterSyntaxException>(() => Tokenize("a ! b"));
+        Assert.AreEqual(2, ex.Position);
+        StringAssert.Contains(ex.Reason, "Did you mean '!='?");
+    }
 }

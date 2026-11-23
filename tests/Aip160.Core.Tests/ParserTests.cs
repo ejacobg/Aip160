@@ -9,6 +9,11 @@ namespace Aip160.Core.Tests;
 [TestClass]
 public sealed class ParserTests
 {
+    // For tests that guard against the parser looping forever. Those tests are also marked
+    // [DoNotParallelize]: a timed test runs on a thread-pool thread, and alongside the parallel
+    // test workers it can wait seconds for one, which made a 2-second limit flaky.
+    private const int HangTimeoutMs = 10_000;
+
     private static Filter Parse(string input) => new Parser(new Lexer(input)).ParseFilter();
 
     private static void AssertParses(string input, string expected) =>
@@ -190,7 +195,8 @@ public sealed class ParserTests
     // The timeout turns a parser loop that never ends into a failure instead of a stuck run.
 
     [TestMethod]
-    [Timeout(2000)]
+    [Timeout(HangTimeoutMs)]
+    [DoNotParallelize]
     [DataRow("a > -2.5", "(> a -2.5)")]
     [DataRow("a = ---1", "(= a ---1)")]
     [DataRow("a = -NOT", "(= a -NOT)")]
@@ -202,7 +208,8 @@ public sealed class ParserTests
         AssertParses(input, expected);
 
     [TestMethod]
-    [Timeout(2000)]
+    [Timeout(HangTimeoutMs)]
+    [DoNotParallelize]
     [DataRow("a.-b", "a.-b")]
     [DataRow("a.--b.c", "a.--b.c")]
     [DataRow("a.b.-c = 1", "(= a.b.-c 1)")]
@@ -211,7 +218,8 @@ public sealed class ParserTests
         AssertParses(input, expected);
 
     [TestMethod]
-    [Timeout(2000)]
+    [Timeout(HangTimeoutMs)]
+    [DoNotParallelize]
     [DataRow("x = -f(y)", "(= x -f(y))")]
     [DataRow("x = -a.b(y)", "(= x -a.b(y))")]
     [DataRow("x = a.-b(y)", "(= x a.-b(y))")]
@@ -219,7 +227,8 @@ public sealed class ParserTests
         AssertParses(input, expected);
 
     [TestMethod]
-    [Timeout(2000)]
+    [Timeout(HangTimeoutMs)]
+    [DoNotParallelize]
     [DataRow("--a", "(not -a)")]
     [DataRow("NOT -a", "(not -a)")]
     [DataRow("-f(x)", "(not f(x))")]
@@ -349,5 +358,60 @@ public sealed class ParserTests
     [DataRow("f(a b)")]
     [DataRow("f(a OR b)")]
     public void InvalidInput_Throws(string input) =>
-        Assert.Throws<Exception>(() => Parse(input));
+        Assert.ThrowsExactly<FilterSyntaxException>(() => Parse(input));
+
+    // Error messages. Each row checks the 1-based column the error points at and a key part of the
+    // reason, so the exact wording can change without breaking the test.
+
+    [TestMethod]
+    // Restrictions
+    [DataRow("a =", 4, "Expected a value after '=', but the filter ended")]
+    [DataRow("a = = 1", 5, "Expected a value after '=', but found '='")]
+    [DataRow("=1", 1, "Expected a field or value before '='")]
+    [DataRow("a = 1 = 2", 7, "A restriction can only have one comparator")]
+    [DataRow("a = AND", 5, "'AND' is a keyword")]
+    // Members
+    [DataRow("a.", 3, "Expected a field name after '.', but the filter ended")]
+    [DataRow("a.'b'(x)", 6, "A function name can't contain a quoted string")]
+    // AND, OR and NOT
+    [DataRow("a AND", 6, "Expected a filter after 'AND', but the filter ended")]
+    [DataRow("a AND ", 7, "Expected a filter after 'AND', but the filter ended")]
+    [DataRow("a OR", 5, "Expected a filter after 'OR', but the filter ended")]
+    [DataRow("(a OR)", 6, "Expected a filter after 'OR', but found ')'")]
+    [DataRow("AND a", 1, "'AND' needs a filter before it")]
+    [DataRow("a AND AND b", 7, "Expected a filter after 'AND', but found 'AND'")]
+    [DataRow("NOT", 4, "Expected a filter after 'NOT', but the filter ended")]
+    [DataRow("NOT NOT a", 5, "Expected a filter after 'NOT', but found 'NOT'")]
+    [DataRow("- a", 2, "Expected a filter after '-', but found whitespace")]
+    // Parentheses
+    [DataRow("(a", 1, "Missing ')' to close this '('")]
+    [DataRow("(a,b)", 3, "Expected ')' to close the '(' at column 1, but found ','")]
+    [DataRow("()", 2, "Expected a filter after '(', but found ')'")]
+    [DataRow("a)", 2, "there's no '(' for it to close")]
+    [DataRow("(a))", 4, "there's no '(' for it to close")]
+    // Functions
+    [DataRow("f(a", 2, "Missing ')' to close the arguments of 'f'")]
+    [DataRow("math.mem(a", 9, "Missing ')' to close the arguments of 'math.mem'")]
+    [DataRow("f(a,", 5, "Expected an argument after ',', but the filter ended")]
+    [DataRow("f( a , )", 8, "Expected an argument after ',', but found ')'")]
+    [DataRow("f(,a)", 3, "Expected an argument after '(', but found ','")]
+    [DataRow("f(a b)", 5, "Expected ',' or ')' after an argument, but found 'b'")]
+    [DataRow("msg.endsWith('x' AND b", 18, "Expected ',' or ')' after an argument, but found 'AND'")]
+    // Whitespace
+    [DataRow(" a", 1, "A filter can't start with whitespace")]
+    [DataRow("a ", 2, "A filter can't end with whitespace")]
+    [DataRow("( a)", 2, "Whitespace isn't allowed after '('")]
+    [DataRow("(a )", 3, "Whitespace isn't allowed before ')'")]
+    // Leftovers
+    [DataRow("f(x)y", 5, "Unexpected 'y' after ')'")]
+    [DataRow("a ,b", 3, "Unexpected ','")]
+    // Lexer errors come through the parser too
+    [DataRow("a !b", 3, "Did you mean '!='?")]
+    [DataRow("a.b = 'x", 7, "Unterminated string")]
+    public void InvalidInput_ErrorMessage(string input, int column, string reason)
+    {
+        var ex = Assert.ThrowsExactly<FilterSyntaxException>(() => Parse(input));
+        Assert.AreEqual(column, ex.Column, $"Input: {input}\n{ex.Message}");
+        StringAssert.Contains(ex.Reason, reason, $"Input: {input}");
+    }
 }

@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 
 namespace Aip160.Core;
 
@@ -20,79 +20,86 @@ public class Lexer
 
     public Token NextToken()
     {
-        Token? token = null;
+        var start = Position;
+        Token token;
 
         switch (CurrentChar)
         {
             case '\0':
-                token = new Token(TokenKind.End, "");
-                break;
+                // Don't advance, so every later call returns End at the same position.
+                return new Token(TokenKind.End, "", start, 0);
 
             case char c when char.IsWhiteSpace(c):
-                return new Token(TokenKind.Whitespace, ReadWhitespace());
+            {
+                var whitespace = ReadWhitespace();
+                return new Token(TokenKind.Whitespace, whitespace, start, Position - start);
+            }
 
             // Comparators
             case '<':
                 if (PeekChar() == '=')
                 {
                     ReadChar();
-                    token = new Token(TokenKind.LessEquals, "<=");
+                    token = Symbol(TokenKind.LessEquals, "<=");
                 }
                 else
                 {
-                    token = new Token(TokenKind.LessThan, "<");
+                    token = Symbol(TokenKind.LessThan, "<");
                 }
                 break;
             case '>':
                 if (PeekChar() == '=')
                 {
                     ReadChar();
-                    token = new Token(TokenKind.GreaterEquals, ">=");
+                    token = Symbol(TokenKind.GreaterEquals, ">=");
                 }
                 else
                 {
-                    token = new Token(TokenKind.GreaterThan, ">");
+                    token = Symbol(TokenKind.GreaterThan, ">");
                 }
                 break;
             case '!':
                 if (PeekChar() == '=')
                 {
                     ReadChar();
-                    token = new Token(TokenKind.NotEquals, "!=");
+                    token = Symbol(TokenKind.NotEquals, "!=");
                 }
                 else
                 {
-                    throw new InvalidOperationException($"Unexpected character: {CurrentChar}");
+                    throw new FilterSyntaxException("Unexpected '!'. Did you mean '!='?", start, 1);
                 }
                 break;
             case '=':
-                token = new Token(TokenKind.Equals, "=");
+                token = Symbol(TokenKind.Equals, "=");
                 break;
             case ':':
-                token = new Token(TokenKind.Has, ":");
+                token = Symbol(TokenKind.Has, ":");
                 break;
 
 
             // Punctuation
             case '-':
-                token = new Token(TokenKind.Minus, "-");
+                token = Symbol(TokenKind.Minus, "-");
                 break;
             case '.':
-                token = new Token(TokenKind.Dot, ".");
+                token = Symbol(TokenKind.Dot, ".");
                 break;
             case '(':
-                token = new Token(TokenKind.LParen, "(");
+                token = Symbol(TokenKind.LParen, "(");
                 break;
             case ')':
-                token = new Token(TokenKind.RParen, ")");
+                token = Symbol(TokenKind.RParen, ")");
                 break;
             case ',':
-                token = new Token(TokenKind.Comma, ",");
+                token = Symbol(TokenKind.Comma, ",");
                 break;
 
             // Strings
             case '\'' or '\"':
-                return new Token(TokenKind.String, ReadString());
+            {
+                var @string = ReadString();
+                return new Token(TokenKind.String, @string, start, Position - start);
+            }
 
             default:
                 var value = ReadText();
@@ -103,11 +110,14 @@ public class Lexer
                     "NOT" => TokenKind.Not,
                     _ => TokenKind.Text
                 };
-                return new Token(kind, value);
+                return new Token(kind, value, start, Position - start);
         }
 
         ReadChar();
         return token;
+
+        // A comparator or punctuation token. Its length is the length of its symbol.
+        Token Symbol(TokenKind kind, string symbol) => new(kind, symbol, start, symbol.Length);
     }
 
     private void ReadChar()
@@ -156,7 +166,7 @@ public class Lexer
             ReadChar();
             if (Position >= Input.Length)
             {
-                throw new InvalidOperationException($"Unterminated string starting at position {start}");
+                throw new FilterSyntaxException($"Unterminated string: missing the closing {quote} quote", start, Input.Length - start);
             }
 
             if (CurrentChar == '\\')
@@ -164,7 +174,7 @@ public class Lexer
                 ReadChar();
                 if (Position >= Input.Length)
                 {
-                    throw new InvalidOperationException($"Unterminated string starting at position {start}");
+                    throw new FilterSyntaxException($"Unterminated string: missing the closing {quote} quote", start, Input.Length - start);
                 }
                 builder.Append(CurrentChar);
             }

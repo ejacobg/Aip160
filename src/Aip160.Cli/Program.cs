@@ -18,9 +18,9 @@ try
         Console.WriteLine($"{token.Kind,-14} {Quote(token.Value)}");
     } while (token.Kind != TokenKind.End);
 }
-catch (InvalidOperationException ex)
+catch (FilterSyntaxException ex)
 {
-    Console.Error.WriteLine($"error: {ex.Message}");
+    Console.Error.WriteLine($"error: {ex.Format(input)}");
     return 1;
 }
 
