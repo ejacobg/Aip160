@@ -7,7 +7,7 @@ namespace Aip160.Core;
 /// </summary>
 /// <remarks>
 /// <see cref="Exception.Message"/> is one line ending with the 1-based column, for example
-/// <c>Expected a value after '=', but the filter ended (column 4)</c>. Use
+/// <c>Unexpected end of filter after '=', expected a value (column 4)</c>. Use
 /// <see cref="Format"/> to also show the input with a caret under the problem.
 /// </remarks>
 public class FilterSyntaxException : Exception
@@ -15,8 +15,9 @@ public class FilterSyntaxException : Exception
     /// <param name="reason">What went wrong, without the position.</param>
     /// <param name="position">The zero-based offset in the input where the problem is.</param>
     /// <param name="length">How many characters the problem covers. Zero for the end of the input.</param>
-    public FilterSyntaxException(string reason, int position, int length)
-        : base($"{reason} (column {position + 1})")
+    /// <param name="innerException">The error this one rewords, if any.</param>
+    public FilterSyntaxException(string reason, int position, int length, Exception? innerException = null)
+        : base($"{reason} (column {position + 1})", innerException)
     {
         Reason = reason;
         Position = position;
@@ -38,7 +39,7 @@ public class FilterSyntaxException : Exception
     /// <summary>
     /// Formats the message followed by the input, with carets under the problem:
     /// <code>
-    /// Expected a value after '=', but the filter ended (column 4)
+    /// Unexpected end of filter after '=', expected a value (column 4)
     ///   a =
     ///      ^
     /// </code>

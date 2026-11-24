@@ -14,9 +14,9 @@ public sealed class FilterSyntaxExceptionTests
     [TestMethod]
     public void Format_PutsCaretUnderEndOfInput()
     {
-        var ex = new FilterSyntaxException("Expected a value after '=', but the filter ended", 3, 0);
+        var ex = new FilterSyntaxException("Unexpected end of filter after '=', expected a value", 3, 0);
         Assert.AreEqual(
-            "Expected a value after '=', but the filter ended (column 4)\n" +
+            "Unexpected end of filter after '=', expected a value (column 4)\n" +
             "  a =\n" +
             "     ^",
             ex.Format("a ="));

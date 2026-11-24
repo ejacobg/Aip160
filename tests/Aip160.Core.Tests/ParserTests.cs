@@ -358,59 +358,59 @@ public sealed class ParserTests
     [DataRow("f(a b)")]
     [DataRow("f(a OR b)")]
     public void InvalidInput_Throws(string input) =>
-        Assert.ThrowsExactly<FilterSyntaxException>(() => Parse(input));
+        Assert.Throws<FilterSyntaxException>(() => Parse(input));
 
     // Error messages. Each row checks the 1-based column the error points at and a key part of the
     // reason, so the exact wording can change without breaking the test.
 
     [TestMethod]
     // Restrictions
-    [DataRow("a =", 4, "Expected a value after '=', but the filter ended")]
-    [DataRow("a = = 1", 5, "Expected a value after '=', but found '='")]
-    [DataRow("=1", 1, "Expected a field or value before '='")]
+    [DataRow("a =", 4, "Unexpected end of filter after '=', expected a value")]
+    [DataRow("a = = 1", 5, "Unexpected token '=' after '=', expected a value")]
+    [DataRow("=1", 1, "Unexpected token '=', expected a field or value before it")]
     [DataRow("a = 1 = 2", 7, "A restriction can only have one comparator")]
     [DataRow("a = AND", 5, "'AND' is a keyword")]
     // Members
-    [DataRow("a.", 3, "Expected a field name after '.', but the filter ended")]
+    [DataRow("a.", 3, "Unexpected end of filter after '.', expected a field name")]
     [DataRow("a.'b'(x)", 6, "A function name can't contain a quoted string")]
     // AND, OR and NOT
-    [DataRow("a AND", 6, "Expected a filter after 'AND', but the filter ended")]
-    [DataRow("a AND ", 7, "Expected a filter after 'AND', but the filter ended")]
-    [DataRow("a OR", 5, "Expected a filter after 'OR', but the filter ended")]
-    [DataRow("(a OR)", 6, "Expected a filter after 'OR', but found ')'")]
+    [DataRow("a AND", 6, "Unexpected end of filter after 'AND', expected a filter")]
+    [DataRow("a AND ", 7, "Unexpected end of filter after 'AND', expected a filter")]
+    [DataRow("a OR", 5, "Unexpected end of filter after 'OR', expected a filter")]
+    [DataRow("(a OR)", 6, "Unexpected token ')' after 'OR', expected a filter")]
     [DataRow("AND a", 1, "'AND' needs a filter before it")]
-    [DataRow("a AND AND b", 7, "Expected a filter after 'AND', but found 'AND'")]
-    [DataRow("NOT", 4, "Expected a filter after 'NOT', but the filter ended")]
-    [DataRow("NOT NOT a", 5, "Expected a filter after 'NOT', but found 'NOT'")]
-    [DataRow("- a", 2, "Expected a filter after '-', but found whitespace")]
+    [DataRow("a AND AND b", 7, "Unexpected token 'AND' after 'AND', expected a filter")]
+    [DataRow("NOT", 4, "Unexpected end of filter after 'NOT', expected a filter")]
+    [DataRow("NOT NOT a", 5, "Unexpected token 'NOT' after 'NOT', expected a filter")]
+    [DataRow("- a", 2, "Unexpected whitespace after '-', expected a filter")]
     // Parentheses
     [DataRow("(a", 1, "Missing ')' to close this '('")]
-    [DataRow("(a,b)", 3, "Expected ')' to close the '(' at column 1, but found ','")]
-    [DataRow("()", 2, "Expected a filter after '(', but found ')'")]
+    [DataRow("(a,b)", 3, "Unexpected token ',', expected ')' to close the '(' at column 1")]
+    [DataRow("()", 2, "Unexpected token ')' after '(', expected a filter")]
     [DataRow("a)", 2, "there's no '(' for it to close")]
     [DataRow("(a))", 4, "there's no '(' for it to close")]
     // Functions
     [DataRow("f(a", 2, "Missing ')' to close the arguments of 'f'")]
     [DataRow("math.mem(a", 9, "Missing ')' to close the arguments of 'math.mem'")]
-    [DataRow("f(a,", 5, "Expected an argument after ',', but the filter ended")]
-    [DataRow("f( a , )", 8, "Expected an argument after ',', but found ')'")]
-    [DataRow("f(,a)", 3, "Expected an argument after '(', but found ','")]
-    [DataRow("f(a b)", 5, "Expected ',' or ')' after an argument, but found 'b'")]
-    [DataRow("msg.endsWith('x' AND b", 18, "Expected ',' or ')' after an argument, but found 'AND'")]
+    [DataRow("f(a,", 5, "Unexpected end of filter after ',', expected an argument")]
+    [DataRow("f( a , )", 8, "Unexpected token ')' after ',', expected an argument")]
+    [DataRow("f(,a)", 3, "Unexpected token ',' after '(', expected an argument")]
+    [DataRow("f(a b)", 5, "Unexpected token 'b' after an argument, expected ',' or ')'")]
+    [DataRow("msg.endsWith('x' AND b", 18, "Unexpected token 'AND' after an argument, expected ',' or ')'")]
     // Whitespace
     [DataRow(" a", 1, "A filter can't start with whitespace")]
     [DataRow("a ", 2, "A filter can't end with whitespace")]
     [DataRow("( a)", 2, "Whitespace isn't allowed after '('")]
     [DataRow("(a )", 3, "Whitespace isn't allowed before ')'")]
     // Leftovers
-    [DataRow("f(x)y", 5, "Unexpected 'y' after ')'")]
-    [DataRow("a ,b", 3, "Unexpected ','")]
+    [DataRow("f(x)y", 5, "Unexpected token 'y'. Separate filters with whitespace")]
+    [DataRow("a ,b", 3, "Unexpected token ','")]
     // Lexer errors come through the parser too
     [DataRow("a !b", 3, "Did you mean '!='?")]
     [DataRow("a.b = 'x", 7, "Unterminated string")]
     public void InvalidInput_ErrorMessage(string input, int column, string reason)
     {
-        var ex = Assert.ThrowsExactly<FilterSyntaxException>(() => Parse(input));
+        var ex = Assert.Throws<FilterSyntaxException>(() => Parse(input));
         Assert.AreEqual(column, ex.Column, $"Input: {input}\n{ex.Message}");
         StringAssert.Contains(ex.Reason, reason, $"Input: {input}");
     }

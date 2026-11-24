@@ -5,11 +5,6 @@ namespace Aip160.Core;
 public class Parser
 {
     private readonly Lexer _lexer;
-    /// <summary>
-    /// The last token consumed that wasn't whitespace, or <see langword="null"/> at the start of the
-    /// filter. Error messages use it to say what the problem came after.
-    /// </summary>
-    private Token? _prevToken;
     private Token _currToken;
     private Queue<Token> _nextTokens;
 
@@ -33,15 +28,17 @@ public class Parser
             return new Filter(null);
 
         if (CurrTokenIs(TokenKind.Whitespace))
-            throw Error("A filter can't start with whitespace", _currToken);
+            throw Exception("A filter can't start with whitespace", _currToken);
 
-        var expression = ParseExpression();
+        var expression = ParseExpressionAfter(null);
 
         if (CurrTokenIs(TokenKind.RParen))
-            throw Error("Unexpected ')': there's no '(' for it to close", _currToken);
+            throw Exception($"{Unexpected(_currToken)}: there's no '(' for it to close", _currToken);
 
+        // The expression stops at the first token that can't continue it. Whitespace would have
+        // been read as a separator, so this token comes straight after the last filter.
         if (!CurrTokenIs(TokenKind.End))
-            throw Error($"Unexpected {Describe(_currToken)} after {Describe(_prevToken!)}", _currToken);
+            throw Exception($"{Unexpected(_currToken)}. Separate filters with whitespace", _currToken);
 
         return new Filter(expression);
     }
@@ -60,8 +57,9 @@ public class Parser
         var nextSequences = new List<Sequence>();
         while (CurrTokenIs(TokenKind.Whitespace) && NextTokensAre(TokenKind.And, TokenKind.Whitespace))
         {
+            var and = PeekNextToken();
             AdvanceTokens(3);
-            var nextSequence = ParseSequence();
+            var nextSequence = WrapFirstTokenException(ParseSequence, WrapCurrentWant(and, "a filter"));
             nextSequences.Add(nextSequence);
         }
 
@@ -84,16 +82,22 @@ public class Parser
         // `WS AND WS` signifies the end of a sequence; let ParseExpression consume it.
         while (CurrTokenIs(TokenKind.Whitespace) && !NextTokensAre(TokenKind.And, TokenKind.Whitespace))
         {
-            switch (PeekNextToken().Kind)
+            var next = PeekNextTokens(2).ToList();
+            switch (next[0].Kind)
             {
                 case TokenKind.End:
-                    throw Error("A filter can't end with whitespace", _currToken);
+                    throw Exception("A filter can't end with whitespace", _currToken);
                 case TokenKind.RParen:
-                    throw Error("Whitespace isn't allowed before ')'", _currToken);
+                    throw Exception("Whitespace isn't allowed before ')'", _currToken);
             }
 
+            // `a AND` or `(a OR)`: an operator with nothing after it. Without whitespace after it,
+            // it would otherwise be read as the start of another factor.
+            if (next[0].Kind is TokenKind.And or TokenKind.Or && next[1].Kind is TokenKind.End or TokenKind.RParen)
+                throw FormatGotCurrentWant(next[1], next[0], "a filter");
+
             AdvanceTokens(1); // WS
-            var nextFactor = ParseFactor();
+            var nextFactor = WrapFirstTokenException(ParseFactor, e => Exception(Unexpected(e.Found), e.Found));
             nextFactors.Add(nextFactor);
         }
 
@@ -114,8 +118,9 @@ public class Parser
         var nextTerms = new List<Term>();
         while (CurrTokenIs(TokenKind.Whitespace) && NextTokensAre(TokenKind.Or, TokenKind.Whitespace))
         {
+            var or = PeekNextToken();
             AdvanceTokens(3);
-            var nextTerm = ParseTerm();
+            var nextTerm = WrapFirstTokenException(ParseTerm, WrapCurrentWant(or, "a filter"));
             nextTerms.Add(nextTerm);
         }
 
@@ -133,22 +138,25 @@ public class Parser
     /// </summary>
     public Term ParseTerm()
     {
-        var isNegated = false;
+        // `NOT` or `(NOT)`: a NOT with nothing after it.
+        if (CurrTokenIs(TokenKind.Not) && PeekNextToken().Kind is TokenKind.End or TokenKind.RParen)
+            throw FormatGotCurrentWant(PeekNextToken(), _currToken, "a filter");
+
+        var negation = _currToken;
 
         if (CurrTokenIs(TokenKind.Not) && NextTokenIs(TokenKind.Whitespace))
         {
-            isNegated = true;
             AdvanceTokens(2);
+            return new Term(true, WrapFirstTokenException(ParseSimple, WrapCurrentWant(negation, "a filter")));
         }
-        else if (CurrTokenIs(TokenKind.Minus))
+
+        if (CurrTokenIs(TokenKind.Minus))
         {
-            isNegated = true;
             AdvanceTokens(1);
+            return new Term(true, WrapFirstTokenException(ParseSimple, WrapCurrentWant(negation, "a filter")));
         }
 
-        var simple = ParseSimple();
-
-        return new Term(isNegated, simple);
+        return new Term(false, ParseSimple());
     }
 
     /// <summary>
@@ -158,10 +166,15 @@ public class Parser
     ///     | composite
     ///     ;
     /// </code>
+    /// A keyword can only start a simple as the name of a function or field path, as in
+    /// <c>AND(x)</c>. Anywhere else it's an operator with nothing before it, as in <c>AND a</c> or
+    /// <c>a AND AND b</c>, and this throws an <see cref="UnexpectedFirstTokenException"/> for the
+    /// caller to reword.
     /// </summary>
     public ISimple ParseSimple()
     {
-        RequireSimpleStart();
+        if (CurrTokenIsKeyword() && PeekNextToken().Kind is not (TokenKind.LParen or TokenKind.Dot))
+            throw FirstTokenIsNot("a filter");
 
         if (CurrTokenIs(TokenKind.LParen))
             return ParseComposite();
@@ -182,14 +195,14 @@ public class Parser
         ParseToken(TokenKind.LParen);
 
         if (CurrTokenIs(TokenKind.Whitespace))
-            throw Error("Whitespace isn't allowed after '('", _currToken);
+            throw Exception("Whitespace isn't allowed after '('", _currToken);
 
-        var expression = ParseExpression();
+        var expression = ParseExpressionAfter(lParen);
 
         if (CurrTokenIs(TokenKind.End))
-            throw Error("Missing ')' to close this '('", lParen);
+            throw Exception("Missing ')' to close this '('", lParen);
         if (!CurrTokenIs(TokenKind.RParen))
-            throw Error($"Expected ')' to close the '(' at column {lParen.Start + 1}, but found {Describe(_currToken)}", _currToken);
+            throw Exception($"{Unexpected(_currToken)}, expected ')' to close the '(' at column {lParen.Start + 1}", _currToken);
         AdvanceTokens(1);
 
         return new Composite(expression);
@@ -201,36 +214,30 @@ public class Parser
     ///     : comparable [[WS] comparator [WS] arg]
     ///     ;
     /// </code>
-    /// <code>
-    /// restriction
-    ///     : comparable
-    ///     | comparable comparator arg
-    ///     | comparable comparator WS arg
-    ///     | comparable WS comparator arg
-    ///     | comparable WS comparator WS arg
-    ///     ;
-    /// </code>
+    /// A <c>WS</c> after the comparable belongs to the restriction only if a comparator follows it;
+    /// otherwise it separates factors in a sequence.
     /// </summary>
     public Restriction ParseRestriction()
     {
-        var comparable = ParseComparable();
+        // `=1`: a comparator with nothing before it.
+        var comparable = WrapFirstTokenException(ParseComparable, e => e.Found.Kind.IsComparator()
+            ? Exception($"{Unexpected(e.Found)}, expected a field or value before it", e.Found)
+            : null);
 
-        if (TokenIsComparator(_currToken))
-        {
-            var condition = ParseCondition();
-            return new Restriction(comparable, condition);
-        }
-
-        if (CurrTokenIs(TokenKind.Whitespace) && TokenIsComparator(PeekNextToken()))
-        {
+        if (CurrTokenIs(TokenKind.Whitespace) && PeekNextToken().Kind.IsComparator())
             AdvanceTokens(1);
-            var condition = ParseCondition();
-            return new Restriction(comparable, condition);
-        }
 
-        return new Restriction(comparable, null);
+        if (!_currToken.Kind.IsComparator())
+            return new Restriction(comparable, null);
 
-        static bool TokenIsComparator(Token token) => token.Kind.IsComparator();
+        var condition = DemoteFirstTokenExceptions(ParseCondition);
+
+        // `a = 1 = 2`
+        var extra = CurrTokenIs(TokenKind.Whitespace) ? PeekNextToken() : _currToken;
+        if (extra.Kind.IsComparator())
+            throw Exception($"{Unexpected(extra)}. A restriction can only have one comparator", extra);
+
+        return new Restriction(comparable, condition);
     }
 
     /// <summary>
@@ -245,7 +252,6 @@ public class Parser
     public Ast.IComparable ParseComparable()
     {
         var traversal = new List<Token>();
-        var prevToken = _prevToken;
 
         if (CurrTokenIs(TokenKind.String))
             return ParseMemberWithString();
@@ -254,22 +260,22 @@ public class Parser
 
         while (CurrTokenIs(TokenKind.Dot))
         {
-            traversal.Add(_currToken);
+            var dot = _currToken;
+            traversal.Add(dot);
             AdvanceTokens(1);
 
             if (CurrTokenIs(TokenKind.String))
             {
-                PushBackTokens(traversal, prevToken);
+                PushBackTokens(traversal);
                 return ParseMemberWithString();
             }
 
-            RequireFieldStart();
-            traversal.AddRange(ParseNameTokens());
+            traversal.AddRange(WrapFirstTokenException(ParseNameTokens, WrapCurrentWant(dot, "a field name")));
         }
 
         var traversalEndsWithLParen = CurrTokenIs(TokenKind.LParen);
 
-        PushBackTokens(traversal, prevToken);
+        PushBackTokens(traversal);
 
         if (traversalEndsWithLParen)
             return ParseFunction();
@@ -281,7 +287,7 @@ public class Parser
         {
             var member = ParseMember();
             if (CurrTokenIs(TokenKind.LParen))
-                throw Error("A function name can't contain a quoted string", _currToken);
+                throw Exception("A function name can't contain a quoted string", _currToken);
             return member;
         }
     }
@@ -296,14 +302,13 @@ public class Parser
     /// </summary>
     public Condition ParseCondition()
     {
-        var comparator = TryParseComparator();
-        if (comparator == null)
-            throw Expected("a comparator");
+        var comparatorToken = _currToken;
+        var comparator = TryParseComparator()
+            ?? throw FirstTokenIsNot("a comparator");
 
         TryParseToken(TokenKind.Whitespace);
 
-        RequireArgStart("a value");
-        var arg = ParseArg();
+        var arg = WrapFirstTokenException(ParseArg, WrapCurrentWant(comparatorToken, "a value"));
         return new Condition(comparator, arg);
     }
 
@@ -370,9 +375,9 @@ public class Parser
         var fields = new List<IField>();
         while (CurrTokenIs(TokenKind.Dot))
         {
+            var dot = _currToken;
             AdvanceTokens(1);
-            RequireFieldStart();
-            var field = ParseField();
+            var field = WrapFirstTokenException(ParseField, WrapCurrentWant(dot, "a field name"));
             fields.Add(field);
         }
 
@@ -389,7 +394,7 @@ public class Parser
     public Function ParseFunction()
     {
         var nameList = ParseNameList();
-        return ParseFunction(nameList);
+        return DemoteFirstTokenExceptions(() => ParseFunction(nameList));
     }
 
     /// <summary>
@@ -414,13 +419,12 @@ public class Parser
             return new Function(nameList, null);
         }
 
-        RequireArgStart("an argument");
-        var argList = ParseArgList();
+        var argList = WrapFirstTokenException(ParseArgList, WrapCurrentWant(lParen, "an argument"));
 
         if (CurrTokenIs(TokenKind.End))
-            throw Error($"Missing ')' to close the arguments of '{NameText(nameList)}'", lParen);
+            throw Exception($"Missing ')' to close the arguments of '{NameText(nameList)}'", lParen);
         if (!CurrTokenIs(TokenKind.RParen))
-            throw Error($"Expected ',' or ')' after an argument, but found {Describe(_currToken)}", _currToken);
+            throw Exception($"{Unexpected(_currToken)} after an argument, expected ',' or ')'", _currToken);
         AdvanceTokens(1);
 
         return new Function(nameList, argList);
@@ -448,10 +452,10 @@ public class Parser
             TokenKind.Minus => ParseText(),
             TokenKind.Text => ParseText(),
             TokenKind.String => ParseString(),
-            TokenKind.And or TokenKind.Or or TokenKind.Not => throw Error(
+            TokenKind.And or TokenKind.Or or TokenKind.Not => throw Exception(
                 $"'{_currToken.Value}' is a keyword and can't be used as a value. To use it as a value, quote it: \"{_currToken.Value}\"",
                 _currToken),
-            _ => throw Expected("a value"),
+            _ => throw FirstTokenIsNot("a value"),
         };
     }
 
@@ -489,9 +493,9 @@ public class Parser
         var names = new List<IName>();
         while (CurrTokenIs(TokenKind.Dot))
         {
+            var dot = _currToken;
             AdvanceTokens(1);
-            RequireFieldStart();
-            var nextName = ParseName();
+            var nextName = WrapFirstTokenException(ParseName, WrapCurrentWant(dot, "a field name"));
             names.Add(nextName);
         }
 
@@ -514,10 +518,10 @@ public class Parser
         var nextArgs = new List<IArg>();
         while (CurrTokenIs(TokenKind.Comma))
         {
+            var comma = _currToken;
             AdvanceTokens(1);
             TryParseToken(TokenKind.Whitespace);
-            RequireArgStart("an argument");
-            var nextArg = ParseArg();
+            var nextArg = WrapFirstTokenException(ParseArg, WrapCurrentWant(comma, "an argument"));
             nextArgs.Add(nextArg);
             TryParseToken(TokenKind.Whitespace);
         }
@@ -612,7 +616,7 @@ public class Parser
             return [currToken];
         }
 
-        throw Expected("a name");
+        throw FirstTokenIsNot("a name");
     }
 
     /// <summary>
@@ -632,10 +636,9 @@ public class Parser
     public static Ast.String ParseString(Token token)
     {
         if (token.Kind == TokenKind.String)
-        {
             return new Ast.String(token.Value);
-        }
-        throw new FilterSyntaxException($"Expected a string, but found a {token.Kind} token", token.Start, token.Length);
+
+        throw new UnexpectedFirstTokenException($"Unexpected token {token.Kind}, expected a string", token);
     }
 
     /// <summary>
@@ -712,97 +715,94 @@ public class Parser
         if (CurrTokenIs(kind))
             AdvanceTokens(1);
         else
-            throw Expected(kind.ToString());
+            throw FirstTokenIsNot(kind.ToString());
     }
 
     /// <summary>
-    /// Checks that the current token can start a <c>simple</c> (a restriction or composite), and
-    /// throws an error that explains the most likely mistake if it can't.
+    /// Runs <paramref name="parse"/>, and if it fails before consuming anything, lets
+    /// <paramref name="rewrap"/> replace that error with one that uses this caller's context.
+    /// Errors further in pass through.
     /// </summary>
-    private void RequireSimpleStart()
+    /// <param name="parse">The rule to run.</param>
+    /// <param name="rewrap">
+    /// Builds the replacement error from the original, or returns <see langword="null"/> to keep the
+    /// original.
+    /// </param>
+    private static T WrapFirstTokenException<T>(Func<T> parse, Func<UnexpectedFirstTokenException, ParserException?> rewrap)
     {
-        var curr = _currToken;
-
-        if (curr.Kind == TokenKind.LParen)
-            return;
-
-        // `=1`, or a second comparator as in `a = 1 = 2`.
-        if (curr.Kind.IsComparator())
+        try
         {
-            if (PrevTokenStartsFilter())
-                throw Error($"Expected a field or value before {Describe(curr)}", curr);
-            throw Error($"Unexpected {Describe(curr)}. A restriction can only have one comparator", curr);
+            return parse();
         }
-
-        // A keyword that isn't the start of a name (as in `AND(x)` or `NOT.x`).
-        if (curr.Kind.IsKeyword()
-            && PeekNextToken().Kind is TokenKind.Whitespace or TokenKind.End or TokenKind.RParen)
+        catch (UnexpectedFirstTokenException e)
         {
-            // `AND a`, `(OR b)`
-            if (curr.Kind is TokenKind.And or TokenKind.Or
-                && (_prevToken is null || _prevToken.Kind == TokenKind.LParen))
-                throw Error($"'{curr.Value}' needs a filter before it", curr);
-
-            // `a AND AND b`, `NOT NOT a`
-            if (_prevToken is not null && IsOperator(_prevToken.Kind))
-                throw Expected("a filter");
-
-            // `a AND`, `(a OR)`, `NOT`
-            throw Expected("a filter", after: curr, found: PeekNextToken());
-        }
-
-        if (!CurrTokenStartsComparable())
-        {
-            if (PrevTokenStartsFilter())
-                throw Expected("a filter");
-            throw Error($"Unexpected {Describe(curr)}", curr);
+            var replacement = rewrap(e);
+            if (replacement is null)
+                throw;
+            throw replacement;
         }
     }
-
-    /// <summary>Checks that the current token can start an <c>arg</c>.</summary>
-    /// <param name="what">What the arg is called in the error, such as "a value".</param>
-    private void RequireArgStart(string what)
-    {
-        if (!CurrTokenIs(TokenKind.LParen) && !CurrTokenStartsComparable())
-            throw Expected(what);
-    }
-
-    /// <summary>Checks that the current token can start a field or name after a <c>DOT</c>.</summary>
-    private void RequireFieldStart()
-    {
-        if (!CurrTokenStartsComparable())
-            throw Expected("a field name");
-    }
-
-    private bool CurrTokenStartsComparable() =>
-        _currToken.Kind is TokenKind.Text or TokenKind.String or TokenKind.Minus || CurrTokenIsKeyword();
 
     /// <summary>
-    /// Whether the previous token means a new filter is starting: the start of the input, an
-    /// opening parenthesis, or an operator.
+    /// Runs <paramref name="parse"/> after this rule has already consumed tokens. If it fails before
+    /// consuming anything itself, that's still partway through this rule, so the error is turned
+    /// into a plain <see cref="UnexpectedTokenException"/> that this rule's callers won't reword.
     /// </summary>
-    private bool PrevTokenStartsFilter() =>
-        _prevToken is null || _prevToken.Kind == TokenKind.LParen || IsOperator(_prevToken.Kind);
-
-    /// <summary>AND, OR, NOT, or a MINUS used for negation.</summary>
-    private static bool IsOperator(TokenKind kind) =>
-        kind is TokenKind.And or TokenKind.Or or TokenKind.Not or TokenKind.Minus;
+    private static T DemoteFirstTokenExceptions<T>(Func<T> parse) =>
+        WrapFirstTokenException(parse, e => new UnexpectedTokenException(e.Reason, e.Position, e.Length, e.Found, e));
 
     /// <summary>
-    /// An error of the form "Expected {what} after {previous token}, but found {current token}".
+    /// Runs <see cref="ParseExpression"/> at the start of the filter or just inside a composite's
+    /// <c>(</c>. If no filter starts there, throws "'AND' needs a filter before it" for an operator,
+    /// or "Unexpected token {token} after {after}, expected a filter" for anything else.
     /// </summary>
-    private FilterSyntaxException Expected(string what) => Expected(what, _prevToken, _currToken);
-
-    /// <summary>An error of the form "Expected {what} after {after}, but found {found}".</summary>
-    private FilterSyntaxException Expected(string what, Token? after, Token found)
+    /// <param name="after">The <c>(</c> before the expression, or <see langword="null"/> at the start of the filter.</param>
+    private Expression ParseExpressionAfter(Token? after)
     {
-        var afterClause = after is null ? "" : $" after {Describe(after)}";
-        var foundClause = found.Kind == TokenKind.End ? "but the filter ended" : $"but found {Describe(found)}";
-        return Error($"Expected {what}{afterClause}, {foundClause}", found);
+        return WrapFirstTokenException(ParseExpression, e =>
+        {
+            var found = e.Found;
+            if (found.Kind is TokenKind.And or TokenKind.Or)
+                return Exception($"'{found.Value}' needs a filter before it", found);
+            return after is null
+                ? FormatGotWant(found, "a filter")
+                : FormatGotCurrentWant(found, after, "a filter");
+        });
     }
 
-    private static FilterSyntaxException Error(string reason, Token at) =>
-        new(reason, at.Start, at.Length);
+    /// <summary>
+    /// "Unexpected token {current token}, expected {what}", for a rule that failed before consuming
+    /// anything. Its caller can reword it.
+    /// </summary>
+    private UnexpectedFirstTokenException FirstTokenIsNot(string what) =>
+        new($"{Unexpected(_currToken)}, expected {what}", _currToken);
+
+    private UnexpectedTokenException FormatGotCurrentWant(Token got, Token current, string want)
+    {
+        return new($"{Unexpected(got)} after {Describe(current)}, expected {want}", got);
+    }
+
+    private UnexpectedTokenException FormatGotWant(Token got, string want)
+    {
+        return new($"{Unexpected(got)}, expected {want}", got);
+    }
+
+    private Func<UnexpectedFirstTokenException, ParserException> WrapCurrentWant(Token current, string want) =>
+        e => FormatGotCurrentWant(e.Found, current, want);
+
+    /// <summary>
+    /// The start of an error message about <paramref name="found"/>: "Unexpected token ','",
+    /// "Unexpected whitespace" or "Unexpected end of filter".
+    /// </summary>
+    private string Unexpected(Token found) => found.Kind switch
+    {
+        TokenKind.End => "Unexpected end of filter",
+        TokenKind.Whitespace => "Unexpected whitespace",
+        _ => $"Unexpected token {Describe(found)}",
+    };
+
+    /// <summary>A specific error that callers pass through unchanged.</summary>
+    private static ParserException Exception(string reason, Token at) => new(reason, at);
 
     /// <summary>Describes a token for an error message, as the user typed it.</summary>
     private string Describe(Token token) => token.Kind switch
@@ -828,21 +828,14 @@ public class Parser
 
         while (_nextTokens.Count > 0 && count > 0)
         {
-            SetCurrToken(_nextTokens.Dequeue());
+            _currToken = _nextTokens.Dequeue();
             count--;
         }
 
         while (count > 0)
         {
-            SetCurrToken(_lexer.NextToken());
+            _currToken = _lexer.NextToken();
             count--;
-        }
-
-        void SetCurrToken(Token token)
-        {
-            if (_currToken.Kind != TokenKind.Whitespace)
-                _prevToken = _currToken;
-            _currToken = token;
         }
     }
 
@@ -850,11 +843,7 @@ public class Parser
     /// Forces the given tokens to the front of the sequence. The current token and the set of next tokens are sent to the back of the queue.
     /// </summary>
     /// <param name="tokens">The tokens to push back.</param>
-    /// <param name="prevToken">
-    /// What <see cref="_prevToken"/> was before <paramref name="tokens"/> were first read, so error
-    /// messages for the first pushed-back token describe what came before it.
-    /// </param>
-    private void PushBackTokens(IEnumerable<Token> tokens, Token? prevToken)
+    private void PushBackTokens(IEnumerable<Token> tokens)
     {
         var buffer = new Queue<Token>(tokens);
         buffer.Enqueue(_currToken);
@@ -864,7 +853,6 @@ public class Parser
         }
         _nextTokens = buffer;
         AdvanceTokens(1);
-        _prevToken = prevToken;
     }
 
     private Token PeekNextToken()
